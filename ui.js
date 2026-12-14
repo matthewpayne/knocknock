@@ -4,8 +4,19 @@ const root = document.querySelector('#root'),
 let current,
   tab = 'Overview',
   noticeTimer,
-  invite = new URLSearchParams(location.hash.slice(1)).get('invite');
-if (invite) history.replaceState(null, '', '/');
+  invite = null;
+
+// Navigating to an invitation in an already-open tab changes only the fragment.
+function readInvitation() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (!params.has('invite')) return;
+  invite = params.get('invite') || null;
+  history.replaceState(null, '', '/');
+  if (current && !current.admin) portal(current);
+  if (!invite) notice('Incomplete invitation. Open the full link from your administrator.');
+}
+window.addEventListener('hashchange', readInvitation);
+readInvitation();
 const esc = (x) =>
   String(x ?? '')
     .replaceAll('&', '&amp;')
