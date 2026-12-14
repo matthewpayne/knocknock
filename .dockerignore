@@ -1,3 +1,11 @@
 *
 !app.js
 !Dockerfile
+!portal.js
+!portal.test.js
+!test.js
+!index.html
+!ui.js
+!style.css
+!package.json
+!package-lock.json

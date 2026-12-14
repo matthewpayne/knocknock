@@ -18,8 +18,8 @@ jobs:
         run: |
           set -eu
           docker compose config -q
-          docker run --rm -v "$PWD:/src:ro" -w /tmp node:22-alpine node /src/test.js
           docker build --pull -t knock-test .
+          docker run --rm -w /tmp knock-test sh -ec 'node /app/test.js && node /app/portal.test.js'
           docker run -d --name smoke --read-only --tmpfs /data:uid=568,gid=568,mode=0700 knock-test
           trap 'docker logs smoke; docker rm -f smoke' EXIT
           for attempt in {1..10}; do docker exec smoke node app.js health && break; sleep 1; done

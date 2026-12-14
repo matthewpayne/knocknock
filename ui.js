@@ -1,0 +1,722 @@
+'use strict';
+const root = document.querySelector('#root'),
+  dialog = document.querySelector('dialog');
+let current,
+  tab = 'Overview',
+  noticeTimer,
+  invite = new URLSearchParams(location.hash.slice(1)).get('invite');
+if (invite) history.replaceState(null, '', '/');
+const esc = (x) =>
+  String(x ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+const when = (t) => (t ? new Date(t).toLocaleString() : '—');
+const btn = (name, op, id = '', cls = '') =>
+  '<button type="button" class="' +
+  cls +
+  '" data-op="' +
+  op +
+  '" data-id="' +
+  esc(id) +
+  '">' +
+  esc(name) +
+  '</button>';
+const submit = (t) => '<button class="primary">' + esc(t) + '</button>';
+const field = (label, key, value = '', type = 'text', attrs = '') =>
+  '<label>' +
+  esc(label) +
+  '<input name="' +
+  key +
+  '" type="' +
+  type +
+  '" value="' +
+  esc(value) +
+  '" ' +
+  attrs +
+  '></label>';
+const number = (label, key, value, min, max) =>
+  field(label, key, value, 'number', 'required min="' + min + '" max="' + max + '"');
+const toggle = (label, key, yes) =>
+  '<label><input type="checkbox" name="' +
+  key +
+  '" ' +
+  (yes ? 'checked' : '') +
+  '>' +
+  esc(label) +
+  '</label>';
+const select = (label, name, v, options) =>
+  '<label>' +
+  esc(label) +
+  '<select name="' +
+  name +
+  '">' +
+  Object.entries(options)
+    .map(
+      ([k, title]) => '<option value="' + k + '" ' + (k === v ? 'selected' : '') + '>' + title + '</option>',
+    )
+    .join('') +
+  '</select></label>';
+const section = (title, content) => '<section><h2>' + esc(title) + '</h2>' + content + '</section>';
+const form = (op, fields, label, id = '') =>
+  '<form data-action="' +
+  op +
+  '" data-id="' +
+  esc(id) +
+  '">' +
+  fields +
+  '<span class="error" role="alert"></span>' +
+  submit(label) +
+  '</form>';
+const grid = (...children) => '<div class="grid">' + children.join('') + '</div>';
+const row = (label, detail, actions = '') =>
+  '<div class="row"><div><strong>' +
+  esc(label) +
+  '</strong><br><small>' +
+  esc(detail) +
+  '</small></div><div class="actions">' +
+  actions +
+  '</div></div>';
+const pin = (label = 'Six-digit PIN', required = true) =>
+  field(
+    label,
+    'pin',
+    '',
+    'password',
+    'inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" ' + (required ? 'required' : ''),
+  );
+const password = (label, key = 'password', attrs = 'required') =>
+  field(label, key, '', 'password', attrs + ' minlength="14" maxlength="128"');
+const code = (required = false) =>
+  field(
+    'Authenticator code' + (required ? '' : ' (if enabled)'),
+    'code',
+    '',
+    'text',
+    'inputmode="numeric" autocomplete="one-time-code" maxlength="6" ' + (required ? 'required' : ''),
+  );
+const icon = (name, img) =>
+  img
+    ? '<img class="mark" alt="" src="' + esc(img) + '">'
+    : '<span class="mark">' + esc(name[0]?.toUpperCase()) + '</span>';
+const brand = (b) => '<div class="brand">' + icon(b.title, b.logo) + esc(b.title) + '</div>';
+const mail = (email, subject, body, label) =>
+  '<a class="button" href="mailto:' +
+  esc(email) +
+  '?subject=' +
+  encodeURIComponent(subject) +
+  '&amp;body=' +
+  encodeURIComponent(body) +
+  '">' +
+  esc(label) +
+  '</a>';
+const fallback = { title: 'KnockKnock', accent: '#12765b', theme: 'light' };
+function style(b) {
+  const e = document.documentElement;
+  document.title = b.title;
+  e.classList.toggle(
+    'dark',
+    b.theme === 'dark' || (b.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches),
+  );
+  e.style.setProperty('--accent', b.accent);
+  const rgb = b.accent
+    .slice(1)
+    .match(/../g)
+    .map((x) => parseInt(x, 16));
+  e.style.setProperty(
+    '--contrast',
+    rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 153 ? '#101915' : 'white',
+  );
+  document.body.style.background =
+    b.background && !current.admin
+      ? 'linear-gradient(#10282866,#10282888),url(' + b.background + ') center/cover fixed'
+      : '';
+}
+function notice(msg) {
+  const n = document.querySelector('#notice');
+  n.textContent = msg;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (n.textContent = ''), 4500);
+}
+function modal(title, html) {
+  dialog.innerHTML =
+    '<div class="bar"><h2>' +
+    esc(title) +
+    '</h2>' +
+    btn('Close', 'close') +
+    '</div>' +
+    html +
+    '<div class="error" role="alert"></div>';
+  if (!dialog.open) dialog.showModal();
+}
+dialog.addEventListener('close', () => dialog.replaceChildren());
+async function api(action, params = {}) {
+  const r = await fetch('/portal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Knock-UI': '1' },
+    body: JSON.stringify({ ...params, action }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(data.error || 'Request failed (' + r.status + ')');
+  return data;
+}
+function gate(b, html, wide = false) {
+  root.innerHTML =
+    '<main class="gate ' +
+    (wide ? 'launch' : '') +
+    '"><section>' +
+    brand(b) +
+    html +
+    '</section><footer>' +
+    esc(b.footer) +
+    '</footer></main>';
+}
+function portal(s) {
+  const b = s.brand,
+    u = s.account;
+  const help = b.support
+    ? mail(
+        b.support,
+        'Access request',
+        'Please send me a private invitation to ' + b.title + '.',
+        'Request an invitation',
+      )
+    : '';
+  let html = '<p>' + esc(b.message) + '</p>';
+  if (!s.ready) html += '<h2>Setup in progress</h2>';
+  else if (invite) {
+    html +=
+      '<h1>Enroll this browser</h1><p>Use the PIN your administrator gave you, or choose one if you were invited to set it. Only enroll a device you trust.</p>' +
+      form(
+        'enroll',
+        field('Device name', 'name', 'My browser', 'text', 'maxlength="50" required') + pin(),
+        'Enroll and authorize',
+      ) +
+      btn('Cancel', 'cancelInvite');
+  } else if (!u)
+    html +=
+      '<h1>Invitation required</h1><p>Open your private invitation link on this device. Contact your administrator if you need a new link.</p>' +
+      help;
+  else {
+    html += '<div class="eyebrow">' + esc(s.ip) + '</div>';
+    if (u.expires) {
+      html +=
+        '<h1>Access granted</h1><p>Expires ' +
+        esc(when(u.expires)) +
+        '</p>' +
+        grid(
+          ...u.apps.map(
+            (a) =>
+              '<a class="tile" href="' +
+              esc(a.url) +
+              '" ' +
+              (a.newTab ? 'target="_blank" rel="noopener noreferrer"' : '') +
+              '>' +
+              icon(a.name, a.icon) +
+              '<div><strong>' +
+              esc(a.name) +
+              '</strong><small>' +
+              esc(a.description) +
+              '</small></div></a>',
+          ),
+        );
+    } else
+      html +=
+        '<h1>Welcome, ' + esc(u.name) + '</h1><p>Authorizing this network replaces your previous IP.</p>';
+    const renew = form(
+      'knock',
+      u.policy === 'pin' ? pin() : '',
+      u.expires ? 'Renew for this network' : 'Knock',
+    );
+    html +=
+      u.policy === 'invite'
+        ? '<p>A new invitation is required for the next authorization.</p>' + help
+        : u.expires
+          ? '<details><summary>Renew access</summary>' + renew + '</details>'
+          : renew;
+    html +=
+      '<p><small>Device expires ' +
+      esc(when(u.rememberUntil)) +
+      '</small></p><div class="actions">' +
+      (u.expires ? btn('Disconnect', 'disconnect') : '') +
+      btn('Forget this browser', 'forget', '', 'danger') +
+      '</div>';
+  }
+  gate(b, html, !!u?.expires);
+}
+function portalSettings(b, url, days, max) {
+  return (
+    field(
+      'Public portal URL including HTTPS port if needed',
+      'url',
+      url,
+      'url',
+      'required placeholder="https://knock.example.com"',
+    ) +
+    field('Portal name', 'title', b.title, 'text', 'required maxlength="60"') +
+    field('Contact for invitation requests (optional)', 'support', b.support, 'email') +
+    grid(
+      number('Remember devices (days)', 'days', days, 1, 365),
+      number('Device limit per user', 'daysMax', max, 1, 50),
+    )
+  );
+}
+function adminGate(s) {
+  if (s.setup) {
+    gate(
+      fallback,
+      '<h1>Set up KnockKnock</h1><p>Use the one-time setup key from the container shell. You can change these settings later.</p><pre>cat /data/setup.json</pre>' +
+        form(
+          'setup',
+          '<fieldset><legend>1 · Administrator</legend>' +
+            field('Setup key', 'setup', '', 'password', 'required') +
+            field('Administrator name', 'username', '', 'text', 'required') +
+            password('Password · 14 characters minimum') +
+            '</fieldset><fieldset><legend>2 · Portal and device defaults</legend>' +
+            portalSettings(fallback, s.origin, 90, 5) +
+            '</fieldset>',
+          'Create administrator',
+        ),
+    );
+  } else
+    gate(
+      fallback,
+      '<h1>Administrator sign-in</h1><p>Private network only</p>' +
+        form(
+          'login',
+          field('Administrator name', 'username', '', 'text', 'required') + password('Password') + code(),
+          'Sign in',
+        ),
+    );
+}
+const tabs = ['Overview', 'Users', 'Apps', 'Devices', 'API keys', 'Access', 'Settings', 'Audit'];
+const blank = (t) => '<p>' + esc(t) + '</p>';
+const assetField = (label, key, src) =>
+  field(label, key, '', 'file', 'accept="image/png,image/jpeg,image/webp"') +
+  (src ? toggle('Remove existing image', 'clear' + key, false) : '');
+function scopes(selected = []) {
+  return (
+    '<fieldset><legend>Application permissions</legend>' +
+    current.data.apps
+      .map(
+        (a) =>
+          '<label><input type="checkbox" name="apps" value="' +
+          esc(a.slug) +
+          '" ' +
+          (selected.includes(a.slug) ? 'checked' : '') +
+          '>' +
+          esc(a.name) +
+          '</label>',
+      )
+      .join('') +
+    '</fieldset>'
+  );
+}
+function userForm(u = {}) {
+  if (!current.data.apps.length)
+    return modal('Create an application first', btn('Add application', 'editApp'));
+  modal(
+    u.id ? 'Edit user' : 'New user',
+    form(
+      'user',
+      field('Display name', 'name', u.name, 'text', 'required') +
+        field('Email for invitation drafts (optional)', 'email', u.email, 'email') +
+        toggle('Enabled', 'enabled', u.enabled ?? true) +
+        select('Returning browser', 'policy', u.policy || 'pin', {
+          pin: 'Six-digit PIN',
+          tap: 'One tap',
+          invite: 'New invitation each time',
+        }) +
+        pin(
+          u.hasPin ? 'Replace PIN (blank keeps current PIN)' : 'Assign PIN (blank lets the user choose)',
+          false,
+        ) +
+        (u.hasPin ? toggle('Clear PIN so user chooses on re-enrollment', 'resetPin', false) : '') +
+        '<p>Changing a PIN or return policy revokes remembered devices. Send the invitation separately.</p>' +
+        scopes(u.apps) +
+        number('Remember days · 0 inherits default', 'days', u.days || 0, 0, 365) +
+        number('Access hours · 0 inherits default', 'hours', u.hours || 0, 0, 720),
+      'Save user',
+      u.id,
+    ),
+  );
+}
+function appForm(a = {}) {
+  modal(
+    a.id ? 'Edit application' : 'Add application',
+    form(
+      'app',
+      field('Application name', 'name', a.name, 'text', 'required') +
+        field(
+          'Scope used in /verify/…',
+          'slug',
+          a.slug,
+          'text',
+          a.id ? 'readonly' : 'required placeholder="jellyfin"',
+        ) +
+        field('Launch URL', 'url', a.url, 'url', 'required placeholder="https://media.example.com"') +
+        field('Description', 'description', a.description) +
+        assetField('Icon', 'icon', a.icon) +
+        number('Sort order', 'order', a.order ?? 10, 0, 999) +
+        toggle('Show in launcher', 'enabled', a.enabled ?? true) +
+        toggle('Open in new tab', 'newTab', a.newTab ?? true),
+      'Save application',
+      a.id,
+    ),
+  );
+}
+function panel(d) {
+  const user = (uid) => d.users.find((x) => x.id === uid)?.name || 'Unknown';
+  const active = d.users.filter(
+    (u) => u.grant?.until > Date.now() && d.devices.some((x) => x.id === u.grant.device),
+  );
+  const audit = (n) =>
+    d.audit
+      .slice(0, n)
+      .map((x) => row(x.event + (x.who ? ' · ' + x.who : ''), when(x.at) + ' · ' + x.ip))
+      .join('');
+  switch (tab) {
+    case 'Overview':
+      return (
+        grid(
+          ...[
+            ['Users', d.users.length],
+            ['Remembered devices', d.devices.length],
+            ['Active user IPs', active.length],
+          ].map(([k, n]) => section(k, '<div class="count">' + n + '</div>')),
+        ) +
+        (!d.apps.length
+          ? section(
+              'Start with your first application',
+              blank('Choose the scope used by Traefik, then create a user and issue an invitation.') +
+                btn('Add application', 'editApp', '', 'primary'),
+            )
+          : '') +
+        section(
+          'Active portal access',
+          active
+            .map((u) =>
+              row(
+                u.name,
+                u.grant.ip + ' · until ' + when(u.grant.until),
+                btn('Disconnect', 'disconnect', u.id),
+              ),
+            )
+            .join('') || blank('No active user grants.'),
+        ) +
+        section('Recent activity', audit(6))
+      );
+    case 'Users':
+      return (
+        section(
+          'Portal users',
+          btn('New user', 'editUser', '', 'primary') +
+            d.users
+              .map((u) =>
+                row(
+                  u.name + (u.enabled ? '' : ' · disabled'),
+                  u.apps.join(', ') + ' · ' + (u.hasPin ? 'PIN set' : 'User chooses PIN') + ' · ' + u.policy,
+                  btn('Edit', 'editUser', u.id) +
+                    (u.enabled ? btn('Invite', 'invite', u.id) : '') +
+                    btn('Delete', 'deleteUser', u.id, 'danger'),
+                ),
+              )
+              .join(''),
+        ) +
+        section(
+          'Outstanding links',
+          d.invites
+            .map((x) => row(user(x.uid), 'Expires ' + when(x.until), btn('Cancel link', 'cancel', x.id)))
+            .join('') || blank('No pending invitations.'),
+        )
+      );
+    case 'Apps':
+      return section(
+        'Application launcher',
+        blank(
+          'Hiding a tile does not revoke access. Remove a user’s permission to deny their portal grant.',
+        ) +
+          btn('Add application', 'editApp', '', 'primary') +
+          d.apps
+            .map((a) =>
+              row(
+                a.name,
+                a.slug + ' · ' + a.url,
+                btn('Edit', 'editApp', a.id) + btn('Delete', 'deleteApp', a.id, 'danger'),
+              ),
+            )
+            .join(''),
+      );
+    case 'Devices':
+      return section(
+        'Remembered browsers',
+        d.devices
+          .map((x) =>
+            row(
+              user(x.uid) + ' · ' + x.name,
+              x.ip + ' · last used ' + when(x.last) + ' · expires ' + when(x.until),
+              btn('Revoke', 'device', x.id, 'danger'),
+            ),
+          )
+          .join('') || blank('No enrolled devices.'),
+      );
+    case 'API keys':
+      return section(
+        'Independent automation keys',
+        blank('Each key keeps its own authorized IP. Revocation is permanent.') +
+          btn('New key', 'newKey', '', 'primary') +
+          d.keys
+            .map((x) =>
+              row(
+                x.name,
+                x.apps.join(', ') + ' · ' + (x.ip ? x.ip + ' until ' + when(x.until) : 'Inactive'),
+                btn('Revoke', 'revoke', x.name, 'danger'),
+              ),
+            )
+            .join(''),
+      );
+    case 'Access':
+      return (
+        section(
+          'Access policy',
+          blank(
+            'Permanent IPs bypass the knock for every app. Environment overrides take precedence over these saved settings.',
+          ) +
+            form(
+              'access',
+              '<label>Permanent addresses and CIDRs<textarea name="ips" rows="4">' +
+                esc(d.ips.join('\n')) +
+                '</textarea></label>' +
+                grid(
+                  number('Grant hours', 'hours', d.settings.authorization_hours, 1, 720),
+                  number('API failure limit', 'limit', d.settings.max_failed_attempts, 1, 100),
+                  number('API lockout minutes', 'lock', d.settings.lockout_minutes, 1, 1440),
+                ),
+              'Save access policy',
+            ),
+        ) +
+        section(
+          'Effective values',
+          blank('Permanent addresses · ' + (d.activeIPs.join(', ') || 'None')) +
+            blank(
+              'Hours · ' +
+                d.effective.authorization_hours +
+                ' / Failed attempts · ' +
+                d.effective.max_failed_attempts +
+                ' / Window · ' +
+                d.effective.lockout_minutes +
+                ' min',
+            ),
+        )
+      );
+    case 'Settings':
+      return (
+        section(
+          'Appearance and enrollment',
+          form(
+            'settings',
+            portalSettings(d.brand, d.url, d.days, d.daysMax) +
+              field('Welcome message', 'message', d.brand.message) +
+              field('Footer', 'footer', d.brand.footer) +
+              grid(
+                field('Accent', 'accent', d.brand.accent, 'color'),
+                select('Theme', 'theme', d.brand.theme, { auto: 'System', dark: 'Dark', light: 'Light' }),
+              ) +
+              grid(
+                assetField('Logo', 'logo', d.brand.logo),
+                assetField('Background', 'background', d.brand.background),
+              ) +
+              '<p>PNG, JPEG or WebP up to 250 KB. Update router and DNS separately for URL changes.</p>',
+            'Save portal settings',
+          ),
+        ) +
+        section(
+          'Administrator credentials',
+          form(
+            'credentials',
+            field('Username', 'username', d.username, 'text', 'required') +
+              password('Current password', 'current') +
+              password('New password (optional)', 'password', '') +
+              (d.mfa ? code(true) + toggle('Disable authenticator', 'disable', false) : ''),
+            'Save credentials',
+          ),
+        ) +
+        (d.mfa
+          ? section('Authenticator enabled', blank('An authenticator code is required at sign-in.'))
+          : section(
+              'Optional authenticator',
+              form('mfaStart', password('Current password', 'current'), 'Show setup QR code'),
+            ))
+      );
+    case 'Audit':
+      return section('Activity · last 200 events', audit(200));
+  }
+}
+function admin(d) {
+  root.innerHTML =
+    '<header>' +
+    brand(d.brand) +
+    '<div class="actions"><small>Administration</small>' +
+    btn('Refresh', 'refresh') +
+    btn('Sign out', 'logout') +
+    '</div></header><main><nav>' +
+    tabs.map((t) => btn(t, 'tab', t, t === tab ? 'active' : '')).join('') +
+    '</nav><h1>' +
+    tab +
+    '</h1>' +
+    panel(d) +
+    '</main>';
+}
+async function refresh() {
+  current = await api('state');
+  const b = current.data?.brand || current.brand || fallback;
+  style(b);
+  if (current.admin) {
+    if (current.data) admin(current.data);
+    else adminGate(current);
+  } else portal(current);
+}
+function problem(e, form) {
+  const el = form?.querySelector('.error') || dialog.querySelector('.error');
+  if (el && el.isConnected) el.textContent = e.message;
+  else notice(e.message);
+}
+async function imageData(fd, k, previous = '') {
+  const file = fd.get(k);
+  if (!file?.size) return fd.has('clear' + k) ? '' : previous;
+  if (file.size > 256000) throw Error('Choose an image under 250 KB.');
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(Error('Cannot read image'));
+    r.readAsDataURL(file);
+  });
+}
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target,
+    fd = new FormData(f),
+    action = f.dataset.action,
+    button = f.querySelector('button');
+  button.disabled = true;
+  try {
+    const b = Object.fromEntries(fd);
+    b.id = f.dataset.id;
+    for (const input of f.querySelectorAll('input[type=number]')) b[input.name] = Number(input.value);
+    for (const k of ['enabled', 'disable', 'newTab', 'resetPin']) b[k] = fd.has(k);
+    b.apps = fd.getAll('apps');
+    if (action === 'enroll') b.invite = invite;
+    if (action === 'access')
+      b.settings = { authorization_hours: b.hours, max_failed_attempts: b.limit, lockout_minutes: b.lock };
+    if (['settings', 'setup'].includes(action)) {
+      const old = current.data?.brand || fallback;
+      b.brand = {
+        title: b.title,
+        support: b.support,
+        theme: b.theme || old.theme,
+        accent: b.accent || old.accent,
+        message: b.message ?? 'Secure access to your applications',
+        footer: b.footer || '',
+        logo: await imageData(fd, 'logo', old.logo),
+        background: await imageData(fd, 'background', old.background),
+      };
+      delete b.logo;
+      delete b.background;
+    }
+    if (action === 'app')
+      b.icon = await imageData(fd, 'icon', current.data.apps.find((a) => a.id === b.id)?.icon);
+    const r = await api(action, b);
+    if (action === 'enroll') invite = null;
+    if (action === 'setup') tab = 'Apps';
+    if (action === 'mfaStart') {
+      f.reset();
+      modal(
+        'Scan in your authenticator',
+        '<img alt="Authenticator enrollment QR code" width="240" src="' +
+          esc(r.qr) +
+          '">' +
+          form('mfaConfirm', code(true), 'Enable authenticator'),
+      );
+      return;
+    }
+    if (dialog.open) dialog.close();
+    await refresh();
+    if (r.token)
+      modal(
+        'Copy this key now',
+        '<p>You cannot retrieve it later.</p><textarea readonly rows="3">' + esc(r.token) + '</textarea>',
+      );
+    else if (current.data) notice('Saved');
+  } catch (err) {
+    problem(err, f);
+  } finally {
+    button.disabled = false;
+  }
+});
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('button[data-op]');
+  if (!button) return;
+  const { op, id } = button.dataset,
+    d = current.data;
+  button.disabled = true;
+  try {
+    if (op === 'close') return dialog.close();
+    if (op === 'cancelInvite') {
+      invite = null;
+      return refresh();
+    }
+    if (op === 'tab') {
+      tab = id;
+      return await refresh();
+    }
+    if (op === 'refresh') return await refresh();
+    if (op === 'editApp') return appForm(d.apps.find((a) => a.id === id));
+    if (op === 'editUser') return userForm(d.users.find((u) => u.id === id));
+    if (op === 'newKey')
+      return d.apps.length
+        ? modal(
+            'New automation key',
+            form('key', field('Key name', 'name', '', 'text', 'required') + scopes(), 'Generate key'),
+          )
+        : modal('Create an application first', btn('Add application', 'editApp'));
+    if (op === 'invite') {
+      const u = d.users.find((u) => u.id === id);
+      if (d.invites.some((i) => i.uid === id) && !confirm('Replace the outstanding link?')) return;
+      const { invitation } = await api('invite', { id });
+      await refresh();
+      const msg =
+        'Open this private link on your device within 24 hours. ' +
+        (u.hasPin ? 'Enter the PIN you received separately.' : 'Choose a six-digit PIN.') +
+        '\n\n' +
+        invitation;
+      modal(
+        'Invite ' + u.name,
+        '<p>Single use. Copy now. Do not include a PIN in your message.</p><textarea readonly rows="4">' +
+          esc(invitation) +
+          '</textarea>' +
+          (u.email ? mail(u.email, 'Your invitation to ' + d.brand.title, msg, 'Open email draft') : ''),
+      );
+      return;
+    }
+    if (
+      ['device', 'forget', 'deleteUser', 'deleteApp', 'revoke', 'cancel', 'disconnect'].includes(op) &&
+      !confirm('Confirm ' + button.textContent.toLowerCase() + '?')
+    )
+      return;
+    await api(op, { id, name: id });
+    await refresh();
+  } catch (err) {
+    problem(err);
+  } finally {
+    button.disabled = false;
+  }
+});
+refresh().catch((e) => {
+  root.innerHTML = '<main><h1>Unable to connect</h1><p>' + esc(e.message) + '</p></main>';
+});
+setInterval(() => {
+  if (current?.account?.expires && current.account.expires <= Date.now())
+    refresh().catch(() => location.reload());
+}, 15000);

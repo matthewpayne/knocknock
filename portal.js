@@ -1,0 +1,646 @@
+'use strict';
+const fs = require('node:fs'),
+  path = require('node:path'),
+  crypto = require('node:crypto');
+const OTP = require('otpauth'),
+  QR = require('qrcode');
+const { dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
+const day = 86400000,
+  minute = 60000;
+const id = () => crypto.randomBytes(16).toString('hex');
+const token = () => crypto.randomBytes(32).toString('hex');
+const sessions = new Map(),
+  attempts = new Map();
+const cookieName = (admin) => (admin ? '__Host-kk-admin' : '__Host-kk-device');
+const files = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/ui.js': ['ui.js', 'text/javascript'],
+  '/style.css': ['style.css', 'text/css'],
+};
+function check(ok, message = 'Request denied', code = 400) {
+  if (!ok) throw Object.assign(Error(message), { status: code });
+}
+function text(x, max = 80) {
+  check(typeof x === 'string' && x.trim().length <= max, 'Check text length');
+  return x.trim();
+}
+function num(x, min, max) {
+  check(Number.isInteger(x) && x >= min && x <= max, 'Expected a number from ' + min + ' to ' + max);
+  return x;
+}
+function origin(s) {
+  const u = link(s);
+  check(new URL(u).href === new URL(u).origin + '/', 'Use only the HTTPS origin');
+  return new URL(u).origin;
+}
+function link(s) {
+  let u;
+  try {
+    u = new URL(text(s, 1024));
+  } catch {
+    check(false, 'Enter a valid HTTPS URL');
+  }
+  check(u.protocol === 'https:' && !u.username && !u.password, 'Only HTTPS links are supported');
+  return u.href;
+}
+function mail(s) {
+  s = text(s, 254);
+  check(!s || /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s), 'Check email address');
+  return s;
+}
+function asset(s) {
+  if (!s) return '';
+  check(
+    typeof s === 'string' &&
+      s.length <= 350000 &&
+      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(s),
+    'Use a PNG, JPEG or WebP under 250 KB',
+  );
+  return s;
+}
+function seal(secret, salt = id()) {
+  return (
+    salt +
+    ':' +
+    crypto.scryptSync(secret, salt, 32, { N: 32768, r: 8, p: 2, maxmem: 67108864 }).toString('hex')
+  );
+}
+function same(secret, saved) {
+  return (
+    typeof secret === 'string' &&
+    secret.length <= 128 &&
+    !!saved &&
+    crypto.timingSafeEqual(Buffer.from(saved), Buffer.from(seal(secret, saved.split(':')[0])))
+  );
+}
+function throttle(key, max = 5, span = 15 * minute) {
+  const now = Date.now();
+  let x = attempts.get(key);
+  if (!x || x.end <= now) {
+    if (attempts.size > 4096) for (const [k, v] of attempts) if (v.end <= now) attempts.delete(k);
+    check(attempts.size < 8192, 'Try again later', 429);
+    x = { n: 0, end: now + span };
+    attempts.set(key, x);
+  }
+  check(++x.n <= max, 'Too many attempts. Try later.', 429);
+}
+function pin(x) {
+  check(typeof x === 'string' && /^\d{6}$/.test(x), 'Enter six digits');
+  return x;
+}
+function password(x) {
+  check(typeof x === 'string' && x.length >= 14 && x.length <= 128, 'Use 14–128 characters');
+  return seal(x);
+}
+function store() {
+  const s = read('portal');
+  if (!s || s.version !== 1 || !Array.isArray(s.users) || !Array.isArray(s.devices) || !Array.isArray(s.apps))
+    throw Error('Invalid portal data');
+  return s;
+}
+function init() {
+  if (!fs.existsSync(path.join(dir, 'portal.json'))) {
+    if (
+      fs.existsSync(path.join(dir, 'config.json')) &&
+      !fs.existsSync(path.join(dir, 'config.pre-portal.json'))
+    )
+      fs.copyFileSync(
+        path.join(dir, 'config.json'),
+        path.join(dir, 'config.pre-portal.json'),
+        fs.constants.COPYFILE_EXCL,
+      );
+    write('portal', {
+      version: 1,
+      admin: null,
+      brand: {
+        title: 'KnockKnock',
+        message: 'Secure access to your applications',
+        accent: '#12765b',
+        theme: 'light',
+        support: '',
+        logo: '',
+        background: '',
+        footer: '',
+      },
+      days: 90,
+      daysMax: 5,
+      users: [],
+      devices: [],
+      apps: [],
+      invites: [],
+      audit: [],
+    });
+  }
+  if (!store().admin && !fs.existsSync(path.join(dir, 'setup.json'))) write('setup', { key: token() });
+}
+function log(s, event, ip, who = '') {
+  s.audit.unshift({ at: Date.now(), event, ip, who });
+  s.audit.length = Math.min(200, s.audit.length);
+  write('portal', s);
+}
+function lifetime(s, u) {
+  return (u.days || s.days) * day;
+}
+function live(s, d, u) {
+  return d.uid === u.id && d.until > Date.now() && d.created + lifetime(s, u) > Date.now();
+}
+function allowed(ip, app) {
+  const s = store();
+  return s.users.some(
+    (u) =>
+      u.enabled &&
+      u.apps.includes(app) &&
+      u.grant?.ip === ip &&
+      u.grant.until > Date.now() &&
+      s.devices.some((d) => d.id === u.grant.device && live(s, d, u)),
+  );
+}
+function removeDevice(s, d) {
+  s.devices = s.devices.filter((x) => x.id !== d.id);
+  const u = s.users.find((x) => x.id === d.uid);
+  if (u?.grant?.device === d.id) delete u.grant;
+}
+function publicInfo(s, key, ip) {
+  const d = s.devices.find((d) => d.digest === key);
+  const u = d && s.users.find((u) => u.enabled && live(s, d, u));
+  const active = u && u.grant?.ip === ip && u.grant.device === d.id && u.grant.until > Date.now();
+  return {
+    brand: s.brand,
+    ready: !!s.admin,
+    ip,
+    account: u
+      ? {
+          name: u.name,
+          policy: u.policy,
+          expires: active ? u.grant.until : null,
+          rememberUntil: Math.min(d.until, d.created + lifetime(s, u)),
+          apps: active
+            ? s.apps.filter((a) => a.enabled && u.apps.includes(a.slug)).sort((a, b) => a.order - b.order)
+            : [],
+        }
+      : null,
+  };
+}
+function adminInfo(s) {
+  const c = read('config'),
+    current = effective();
+  return {
+    brand: s.brand,
+    url: s.url,
+    days: s.days,
+    daysMax: s.daysMax,
+    username: s.admin.name,
+    mfa: !!s.admin.secret,
+    users: s.users.map(({ pin, ...u }) => ({ ...u, hasPin: !!pin })),
+    apps: s.apps,
+    devices: s.devices.filter((d) => s.users.some((u) => live(s, d, u))).map(({ digest, ...d }) => d),
+    invites: s.invites.filter((x) => x.until > Date.now()).map(({ digest, ...x }) => x),
+    audit: s.audit,
+    settings: c.settings,
+    ips: c.permanent_ips,
+    effective: current.settings,
+    activeIPs: current.permanent_ips,
+    keys: c.users.map((k) => {
+      const g = read('authorizations').find((x) => x.digest === k.digest && x.until > Date.now());
+      return { name: k.name, apps: k.apps, ip: g?.ip, until: g?.until };
+    }),
+  };
+}
+function setCookie(res, admin, value, seconds) {
+  res.setHeader(
+    'Set-Cookie',
+    cookieName(admin) + '=' + value + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=' + seconds,
+  );
+}
+function authenticate(res) {
+  const t = token();
+  for (const [k, v] of sessions) if (v.end < Date.now()) sessions.delete(k);
+  sessions.set(hash(t), { end: Date.now() + 30 * minute });
+  setCookie(res, true, t, 1800);
+}
+function otp(secret) {
+  return new OTP.TOTP({
+    issuer: 'KnockKnock',
+    label: 'Administrator',
+    secret: OTP.Secret.fromBase32(secret),
+    algorithm: 'SHA1',
+    digits: 6,
+    period: 30,
+  });
+}
+function factor(a, code) {
+  if (!a.secret) return;
+  const now = Date.now(),
+    delta = otp(a.secret).validate({ token: pin(code), timestamp: now, window: 1 });
+  const step = Math.floor(now / 30000) + delta;
+  check(delta !== null && step > (a.last || 0), 'Invalid or already used authenticator code', 401);
+  a.last = step;
+}
+function scopes(b) {
+  check(
+    Array.isArray(b) && b.length > 0 && b.every((x) => typeof x === 'string' && valid(x)),
+    'Choose at least one application',
+  );
+  return [...new Set(b)];
+}
+function onLAN(ip) {
+  // Defense in depth: an overly broad operator setting must not admit WAN addresses.
+  return (
+    ip.startsWith('10.') ||
+    ip.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2[0-9]|3[01])\./.test(ip) ||
+    /^f[cd][\da-f]{2}:/i.test(ip)
+  );
+}
+function settings(s, b) {
+  const url = origin(b.url);
+  check(
+    new URL(url).hostname !== new URL(process.env.ADMIN_ORIGIN).hostname,
+    'Use different hostnames for admin and user portals',
+  );
+  check(url === origin(process.env.PORTAL_ORIGIN || url), 'URL must match PORTAL_ORIGIN');
+  s.url = url;
+  s.days = num(b.days, 1, 365);
+  s.daysMax = num(b.daysMax, 1, 50);
+  const a = b.brand;
+  check(
+    a && /^#[0-9a-f]{6}$/i.test(a.accent) && ['auto', 'dark', 'light'].includes(a.theme),
+    'Check appearance',
+  );
+  s.brand = {
+    title: text(a.title, 60) || 'KnockKnock',
+    message: text(a.message, 180),
+    footer: text(a.footer, 160),
+    support: mail(a.support),
+    accent: a.accent,
+    theme: a.theme,
+    logo: asset(a.logo),
+    background: asset(a.background),
+  };
+}
+function adminAction(s, b, ip, session, key, res) {
+  const now = Date.now(),
+    action = b.action;
+  if (action === 'setup' || action === 'login') {
+    throttle('admin:' + ip);
+    throttle('admin-total', 30);
+    if (action === 'setup') {
+      check(!s.admin && read('setup', {}).key === b.setup && !!b.setup, 'Invalid setup key', 403);
+      const name = text(b.username, 48);
+      check(name, 'Enter a username');
+      settings(s, b);
+      s.admin = { name, password: password(b.password) };
+    } else {
+      check(
+        s.admin && same(b.password, s.admin.password) && s.admin.name === b.username,
+        'Invalid credentials',
+        401,
+      );
+      factor(s.admin, b.code);
+    }
+    log(s, action, ip);
+    if (action === 'setup') fs.rmSync(path.join(dir, 'setup.json'), { force: true });
+    authenticate(res);
+    attempts.delete('admin:' + ip);
+    return {};
+  }
+  check(session, 'Sign in again', 401);
+  if (action === 'logout') {
+    sessions.delete(key);
+    setCookie(res, true, '', 0);
+    return {};
+  }
+  const user = s.users.find((x) => x.id === b.id);
+  let result = {},
+    subject = user?.name || '';
+  switch (action) {
+    case 'settings':
+      settings(s, b);
+      break;
+    case 'credentials': {
+      throttle('sensitive:' + ip);
+      check(same(b.current, s.admin.password), 'Check current password', 403);
+      factor(s.admin, b.code);
+      const name = text(b.username, 48);
+      check(name, 'Enter a username');
+      s.admin.name = name;
+      if (b.password) s.admin.password = password(b.password);
+      if (b.disable === true) {
+        delete s.admin.secret;
+        delete s.admin.last;
+      }
+      sessions.clear();
+      authenticate(res);
+      break;
+    }
+    case 'mfaStart': {
+      throttle('sensitive:' + ip);
+      check(!s.admin.secret && same(b.current, s.admin.password), 'Check current password', 403);
+      session.pending = { secret: new OTP.Secret({ size: 20 }).base32, end: now + 5 * minute };
+      return { qr: otp(session.pending.secret).toString() };
+    }
+    case 'mfaConfirm': {
+      throttle('confirm:' + ip);
+      check(!s.admin.secret && session.pending?.end > now, 'Restart enrollment');
+      s.admin.secret = session.pending.secret;
+      factor(s.admin, b.code);
+      sessions.clear();
+      authenticate(res);
+      break;
+    }
+    case 'app': {
+      const slug = text(b.slug, 48);
+      check(valid(slug), 'Use letters, numbers, hyphens or underscores for the scope');
+      check(!s.apps.some((a) => a.slug === slug && a.id !== b.id), 'Scope already exists');
+      const old = s.apps.find((a) => a.id === b.id);
+      check(!b.id || old?.slug === slug, 'Scope cannot change');
+      const entry = {
+        id: old?.id || id(),
+        slug,
+        name: text(b.name) || slug,
+        url: link(b.url),
+        icon: asset(b.icon),
+        description: text(b.description, 140),
+        order: num(b.order, 0, 999),
+        enabled: b.enabled === true,
+        newTab: b.newTab === true,
+      };
+      s.apps = s.apps.filter((x) => x.id !== entry.id).concat(entry);
+      subject = slug;
+      break;
+    }
+    case 'deleteApp': {
+      const app = s.apps.find((x) => x.id === b.id);
+      check(app, 'Unknown app');
+      check(
+        !s.users.some((u) => u.apps.includes(app.slug)) &&
+          !read('config').users.some((k) => k.apps.includes(app.slug)),
+        'Unassign this application first',
+      );
+      s.apps = s.apps.filter((a) => a.id !== b.id);
+      break;
+    }
+    case 'user': {
+      check(!b.id || user, 'Unknown account');
+      const name = text(b.name);
+      check(name && !s.users.some((u) => u.name === name && u.id !== b.id), 'Enter a unique display name');
+      check(['pin', 'tap', 'invite'].includes(b.policy), 'Invalid return policy');
+      const apps = scopes(b.apps);
+      check(
+        apps.every((a) => s.apps.some((x) => x.slug === a)),
+        'Unknown application',
+      );
+      const u = {
+        ...user,
+        id: user?.id || id(),
+        name,
+        email: mail(b.email),
+        policy: b.policy,
+        apps,
+        enabled: b.enabled === true,
+        days: num(b.days, 0, 365),
+        hours: num(b.hours, 0, 720),
+      };
+      if (b.resetPin === true) delete u.pin;
+      if (b.pin) u.pin = seal(pin(b.pin));
+      if (!u.enabled || b.pin || b.resetPin === true || user?.policy !== u.policy) {
+        s.devices = s.devices.filter((d) => d.uid !== u.id);
+        s.invites = s.invites.filter((i) => i.uid !== u.id);
+        delete u.grant;
+      }
+      if (user && JSON.stringify(user.apps) !== JSON.stringify(apps)) delete u.grant;
+      s.users = s.users.filter((x) => x.id !== u.id).concat(u);
+      subject = name;
+      break;
+    }
+    case 'deleteUser':
+      check(user);
+      s.users = s.users.filter((x) => x.id !== b.id);
+      s.devices = s.devices.filter((x) => x.uid !== b.id);
+      s.invites = s.invites.filter((x) => x.uid !== b.id);
+      break;
+    case 'disconnect':
+      check(user);
+      delete user.grant;
+      break;
+    case 'device': {
+      const d = s.devices.find((x) => x.id === b.id);
+      check(d);
+      removeDevice(s, d);
+      break;
+    }
+    case 'invite': {
+      check(user?.enabled, 'Enable this account first');
+      const t = token();
+      s.invites = s.invites.filter((i) => i.uid !== user.id && i.until > now);
+      s.invites.push({ uid: user.id, id: id(), digest: hash(t), until: now + day });
+      result = { invitation: s.url + '/#invite=' + t };
+      break;
+    }
+    case 'cancel':
+      s.invites = s.invites.filter((i) => i.id !== b.id);
+      break;
+    case 'key': {
+      const config = read('config'),
+        name = text(b.name, 48);
+      check(
+        valid(name) && !config.users.some((k) => k.name === name),
+        'Use a unique key name without spaces',
+      );
+      const t = token();
+      config.users.push({ name, digest: hash(t), apps: scopes(b.apps) });
+      write('config', validate(config));
+      result = { token: t };
+      subject = name;
+      break;
+    }
+    case 'revoke': {
+      const c = read('config');
+      c.users = c.users.filter((k) => k.name !== b.name);
+      write('config', validate(c));
+      subject = b.name;
+      break;
+    }
+    case 'access': {
+      const c = read('config');
+      c.settings = b.settings;
+      c.permanent_ips = text(b.ips, 8000)
+        .split(/[\s,]+/)
+        .filter(Boolean);
+      try {
+        validate(c);
+      } catch {
+        check(false, 'Check IP ranges and limits');
+      }
+      write('config', c);
+      break;
+    }
+    default:
+      check(false, 'Unknown action');
+  }
+  log(s, action, ip, subject);
+  return result;
+}
+function publicAction(s, b, ip, key, res) {
+  const now = Date.now();
+  let d = s.devices.find((x) => x.digest === key);
+  let u = d && s.users.find((x) => x.enabled && live(s, d, x));
+  let t;
+  if (b.action === 'forget') {
+    if (d) {
+      removeDevice(s, d);
+      log(s, 'forget', ip, u?.name);
+    }
+    setCookie(res, false, '', 0);
+    return {};
+  }
+  if (b.action === 'disconnect') {
+    check(u && u.grant?.device === d.id, 'No active grant');
+    delete u.grant;
+    log(s, 'disconnect', ip, u.name);
+    return {};
+  }
+  if (b.action === 'enroll') {
+    throttle('invite:' + ip, 12);
+    const invite = s.invites.find((i) => i.digest === hash(text(b.invite, 64)) && i.until > now);
+    u = invite && s.users.find((x) => x.id === invite.uid && x.enabled);
+    check(u, 'This link has expired or was used.', 403);
+    throttle('pin:' + u.id);
+    if (u.pin) check(same(pin(b.pin), u.pin), 'Incorrect PIN', 403);
+    else u.pin = seal(pin(b.pin));
+    s.invites = s.invites.filter((i) => i.uid !== u.id);
+    if (d) removeDevice(s, d);
+    s.devices = s.devices.filter((x) => x.until > now);
+    check(
+      s.devices.filter((x) => live(s, x, u)).length < s.daysMax,
+      'Device limit reached. Contact your administrator.',
+    );
+    t = token();
+    const duration = (u.hours || effective().settings.authorization_hours) * 3600000;
+    d = {
+      id: id(),
+      uid: u.id,
+      name: text(b.name || 'Browser', 50) || 'Browser',
+      digest: hash(t),
+      created: now,
+      until: now + (u.policy === 'invite' ? duration : lifetime(s, u)),
+    };
+    s.devices.push(d);
+  } else {
+    check(b.action === 'knock' && u && u.policy !== 'invite', 'Use a new invitation', 403);
+    throttle('device:' + d.id, 10, minute);
+    if (u.policy === 'pin') {
+      throttle('pin:' + u.id);
+      throttle('browser:' + ip, 20);
+      check(same(pin(b.pin), u.pin), 'Incorrect PIN', 403);
+      attempts.delete('browser:' + ip);
+    }
+  }
+  attempts.delete('pin:' + u.id);
+  d.last = now;
+  d.ip = ip;
+  u.grant = {
+    ip,
+    device: d.id,
+    until: Math.min(
+      now + (u.hours || effective().settings.authorization_hours) * 3600000,
+      d.until,
+      d.created + lifetime(s, u),
+    ),
+  };
+  log(s, b.action, ip, u.name);
+  if (t) setCookie(res, false, t, Math.ceil((d.until - now) / 1000));
+  return {};
+}
+function reply(res, value) {
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(value));
+}
+async function handle(req, res, admin, ip) {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
+    );
+    check(
+      ip &&
+        (!admin ||
+          (onLAN(ip) &&
+            permanentRules(
+              (process.env.ADMIN_CIDRS || '')
+                .split(',')
+                .map((x) => x.trim())
+                .filter(Boolean),
+            ).matches(ip))),
+      'Forbidden',
+      403,
+    );
+    const host = 'https://' + req.headers.host;
+    const expected = admin ? process.env.ADMIN_ORIGIN : process.env.PORTAL_ORIGIN || store().url;
+    check(
+      expected && host === origin(expected) && req.headers['x-forwarded-proto'] === 'https',
+      'Check portal HTTPS origin',
+      403,
+    );
+    const file = files[req.url];
+    if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
+      res.setHeader('Content-Type', file[1]);
+      return res.end(fs.readFileSync(path.join(__dirname, file[0])));
+    }
+    check(req.url === '/portal' && req.method === 'POST', 'Not found', 404);
+    check(
+      req.headers.origin === host &&
+        req.headers['content-type'] === 'application/json' &&
+        req.headers['x-knock-ui'] === '1',
+      'Forbidden',
+      403,
+    );
+    const chunks = [];
+    let n = 0;
+    for await (const c of req) {
+      n += c.length;
+      check(n <= (admin ? 800000 : 3000), 'Request too large', 413);
+      chunks.push(c);
+    }
+    let b;
+    try {
+      b = JSON.parse(Buffer.concat(chunks));
+    } catch {
+      check(false, 'Invalid request');
+    }
+    check(b && typeof b.action === 'string');
+    const cookie = (req.headers.cookie || '')
+      .split(';')
+      .map((x) => x.trim())
+      .find((x) => x.startsWith(cookieName(admin) + '='));
+    const key = hash(cookie?.split('=')[1] || '');
+    const session = sessions.get(key);
+    const auth = session?.end > Date.now() ? session : null;
+    const s = store();
+    if (b.action === 'state') {
+      if (!admin) return reply(res, publicInfo(s, key, ip));
+      return reply(res, {
+        admin: true,
+        setup: !s.admin,
+        origin: process.env.PORTAL_ORIGIN || '',
+        data: auth ? adminInfo(s) : null,
+      });
+    }
+    if (!admin) return reply(res, publicAction(s, b, ip, key, res));
+    const result = adminAction(s, b, ip, auth, key, res);
+    if (result.qr) result.qr = await QR.toDataURL(result.qr);
+    return reply(res, result);
+  } catch (e) {
+    if (!e.status) console.error('Portal request failed', e.code || 'internal error');
+    if (e.status === 401 || e.status === 403) {
+      // Do not put user supplied data, secrets or request URLs in the container log.
+      console.warn(new Date().toISOString(), admin ? 'admin' : 'portal', 'denied', ip || 'untrusted');
+    }
+    res.statusCode = e.status || 500;
+    reply(res, { error: e.status ? e.message : 'Unable to complete request. Check server settings.' });
+  }
+}
+module.exports = { init, handle, allowed, store };

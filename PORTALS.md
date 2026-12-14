@@ -1,0 +1,54 @@
+# Portal setup on TrueNAS
+
+Use one KnockKnock container, one private persistent /data mount and one shared Docker bridge named proxy. No extra containers, SMTP provider, host port bindings or new Docker networks are needed. The admin and public services share a process and data directory. This separates routes and access policies, not host security boundaries.
+
+## Upgrade an existing installation
+
+1. Back up the entire private /data volume, including config.json and authorizations.json. Keep the old image tag. Pull the new image after GitHub Actions succeeds. TrueNAS users can keep their existing ixVolume mounted at /data (UID and GID 568). Do not replace a working ixVolume with the example bind mount. Run exactly one replica.
+2. Use two different HTTPS hostnames with trusted certificates. Resolve the administrator name only on your LAN. Block external access to management at the firewall. Use the port your browser actually connects to, including :8442 if needed. Both hosts must reach Traefik directly so the forwarded IP is the client address. Keep the Docker API private and the Traefik dashboard off the Internet.
+3. Keep the existing trusted proxy and shared network. Set ADMIN_ORIGIN to the exact admin HTTPS origin and ADMIN_CIDRS to your private management network or laptop IP. Comma-separated IPs and CIDRs are allowed. Missing admin configuration denies access. Only RFC1918 IPv4 and unique-local IPv6 client addresses are eligible. Do not allow a router or upstream proxy address that represents untrusted clients.
+4. Apply the labels in compose.yaml to the existing app. Replace the example hostnames and both instances of the documentation subnet. The public router must match the whole portal hostname. Remove its old Path and Method conditions. Both routers require an explicit service because Traefik sees multiple ports. The websecure entrypoint must have TLS enabled. Do not attach KnockKnock authentication to either portal.
+5. Keep the ForwardAuth middleware and application labels. Use a separate middleware per app with its own scope. Leave the verification endpoint off all public routers.
+
+| Port | Access | Function |
+| --- | --- | --- |
+| 9000 | Public HTTPS hostname via Traefik | Enrollment, renewal, launcher and existing POST /api/v1/knock |
+| 9001 | ForwardAuth over the Docker bridge only | GET /verify/APP |
+| 9002 | HTTPS admin hostname via Traefik IPAllowList and app LAN checks | Setup and authenticated administration |
+
+Both LAN checks must pass. Do not route through a CDN or upstream proxy that hides remote addresses. Never trust arbitrary forwarded headers. Check access from outside the LAN before going live.
+
+## Setup
+
+Open the admin hostname. In the KnockKnock container shell, read the single-use setup key.
+
+    cat /data/setup.json
+
+Paste just the key value into the wizard. Set a unique administrator name and a password of at least 14 characters. Enter the user portal origin, contact address (optional), display name, default remembered days and device limit. Complete setup, then add an application in Apps. The setup key file is removed on success. Keep your volume private. Sessions expire after 30 minutes or server restart.
+
+In Settings you can change the setup values, update credentials, enroll optional authenticator MFA, and customize the theme, logo, background, text and accent color. Use a QR-capable TOTP authenticator. Keep an offline recovery copy of your authenticator enrollment and private data. There is no password reset email. Changes to DNS, TLS, admin LAN ranges and Traefik routes remain deployment settings. If PORTAL_ORIGIN is set, it locks the user origin to that value. Otherwise changing the URL in Settings updates the accepted origin and future invitations. Changing a hostname requires new browser enrollment.
+
+## Accounts
+
+- Add the launcher application with the same scope as the Traefik ForwardAuth path, for example jellyfin. A tile is only a link. Protect the actual service with its own middleware and retain the application's normal authentication.
+- In Users, assign scopes and select a return policy. Default is a six-digit PIN on an enrolled device. One tap allows any person using that browser to renew. New invitation each time requires a fresh invitation after the grant lapses. Set the PIN yourself or leave it blank for user choice. A user cannot guess PINs from the public landing page.
+- Choose Invite. Copy the single-use link or open a mail draft. Send it privately to the intended recipient. A replacement invalidates the previous link. Links expire in 24 hours. Deliver any assigned PIN separately. No email codes, automatic sending or public registration. A support email enables an invitation request draft.
+- The browser opens the private fragment link and submits the PIN. The device cookie is Secure, HttpOnly and host-only. Each user has one active IP at a time. A new knock replaces the previous grant. The launcher appears for the active device. Disconnect removes the grant, Forget also removes this device. Changing a PIN or policy removes existing devices. Remember time can be inherited or customized for each account. Increasing the default does not extend already issued cookies.
+- API keys each have a separate renewable IP. Automation or another portal account can still authorize a shared IP after disconnect. Permanent rules apply globally. Public IP grants do not identify individual people on a shared network.
+- Portal data including PIN hashes, device token hashes, MFA secrets, branding and recent activity is stored in portal.json. The first portal startup copies config.json to config.pre-portal.json. The old config and grant files continue to work. Do not edit live data. Authentication rejections are logged to container output. The Audit page contains the latest 200 recorded actions.
+
+## Check direct routing
+
+In TrueNAS Shell use these read-only commands.
+
+    sudo docker network inspect proxy --format '{{range .Containers}}{{println .Name .IPv4Address}}{{end}}'
+    sudo docker network inspect ix-jellyfin_default --format '{{range .Containers}}{{println .Name .IPv4Address}}{{end}}'
+
+Compare the Docker addresses with Traefik's HTTP Services list. The two portal service URLs should have the same proxy IP and ports 9000 and 9002. The Jellyfin service should show its own container IP on 8096. ForwardAuth uses knock-auth:9001, where knock-auth is the proxy network alias. No host port mapping is required for any of these three KnockKnock ports.
+
+## Acceptance checks
+
+- From LAN, open the admin URL. From outside the LAN it must fail to resolve or be blocked. The public origin must never show setup or administrator controls.
+- Open the user portal in a private window. Check the invitation-required screen. Enroll, confirm launcher links, then verify a reused invitation fails.
+- Check a protected route from a non-allowlisted IP before enrollment (403), after enrollment (application response) and after disconnect (403). Ensure no other keys authorize that address. Verify PowerShell renewal and confirm a browser renewal does not displace that key.
+- Keep an independent recovery path to TrueNAS. If an upgrade fails, revert to the previous image, original labels and pre-upgrade volume snapshot. This project has not undergone a production security audit.

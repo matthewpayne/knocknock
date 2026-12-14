@@ -10,3 +10,11 @@
 !/compose.yaml
 !/app.js
 !/test.js
+!/portal.js
+!/portal.test.js
+!/index.html
+!/ui.js
+!/style.css
+!/package.json
+!/package-lock.json
+!/PORTALS.md

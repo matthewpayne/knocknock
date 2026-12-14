@@ -101,7 +101,7 @@ function manage(op,name,apps) {
   write('config',{...config,users:[...rest,{name,apps,digest:hash(token)}]});
   console.log(token);
 }
-function engine(clock=Date.now) {
+function engine(clock=Date.now,portalAllowed=()=>false) {
   initialize(); effective();
   let grants=read('authorizations',[]);
   if(!Array.isArray(grants)) throw Error('Invalid authorizations');
@@ -114,7 +114,7 @@ function engine(clock=Date.now) {
     if(verify) {
       if(!match||method!=='GET') return [403];
       const active=permanentRules(permanent_ips).matches(ip)||users.some(k=>k.apps.includes(match[1])&&grants.some(g=>g.digest===k.digest&&g.ip===ip&&Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
-      return [active?204:403];
+      return [active||portalAllowed(ip,match[1])?204:403];
     }
     if(method!=='POST'||url!=='/api/v1/knock') return [404];
     let f=failures.get(ip);
@@ -140,21 +140,24 @@ function client(peer,allowed,xff) {
   return isIP(ip)?ip:'';
 }
 function serve() {
-  const route=engine();
+  const portal=require('./portal');
+  initialize();portal.init();
+  const route=engine(Date.now,portal.allowed);
   const proxy=process.env.TRUSTED_PROXY || 'ix-traefik-traefik-1';
-  for(const verify of [true,false]) {
+  for(const port of [9000,9001,9002]) {
+    const admin=port===9002, verify=port===9001;
     const server=http.createServer({requestTimeout:10000,headersTimeout:8000,maxHeaderSize:32768},async(req,res)=>{
       res.setHeader('Cache-Control','no-store');
       res.setHeader('Content-Type','application/json');
       try {
         if(req.socket.remoteAddress==='127.0.0.1' && req.url==='/health' && req.method==='GET') {
-          effective();
+          effective();portal.store();
           if(!Array.isArray(read('authorizations'))) throw Error('Invalid storage');
           fs.accessSync(dir,fs.constants.W_OK);
           res.writeHead(204); return res.end();
         }
-        const peers=await dns.resolve4(proxy);
-        const ip=client(req.socket.remoteAddress,peers,req.headers['x-forwarded-for']);
+        const ip=client(req.socket.remoteAddress,await dns.resolve4(proxy),req.headers['x-forwarded-for']);
+        if(admin||(!verify&&req.url!=='/api/v1/knock'))return await portal.handle(req,res,admin,ip);
         const [code,body]=route(verify,req.method,req.url,req.headers,ip);
         res.writeHead(code); res.end(body?JSON.stringify(body):'');
       } catch(e) {
@@ -162,15 +165,16 @@ function serve() {
         res.writeHead(503); res.end();
       }
     });
-    server.listen(verify?9001:9000,'0.0.0.0');
+    server.listen(port,'0.0.0.0');
   }
 }
+module.exports={engine,hash,write,client,read,initialize,effective,manage,dir,valid,permanentRules,validate};
 if(require.main===module) {
   const [op,name,...apps]=process.argv.slice(2);
   if(!op) serve();
   else if(op==='health') {
-    Promise.all([9000,9001].map(port=>fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(3000)})))
+    const ports=[9000,9001,9002];
+    Promise.all(ports.map(port=>fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(3000)})))
       .then(results=>process.exit(results.every(r=>r.status===204)?0:1)).catch(()=>process.exit(1));
   } else { initialize(); manage(op,name,apps); }
 }
-module.exports={engine,hash,write,client,read,initialize,effective,manage};

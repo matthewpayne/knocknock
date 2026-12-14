@@ -12,6 +12,9 @@ services:
       # MAX_FAILED_ATTEMPTS: '6'
       # LOCKOUT_MINUTES: '15'
       # PERMANENT_IPS: '192.0.2.0/24,198.51.100.42,2001:db8:12::/64'
+      # Use your actual HTTPS origins, including :8442 for internal testing.
+      ADMIN_ORIGIN: "https://admin.example.com"
+      ADMIN_CIDRS: "192.0.2.0/24"
       TRUSTED_PROXY: ix-traefik-traefik-1
     volumes:
       - /mnt/POOL/knockknock/data:/data
@@ -21,10 +24,16 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: proxy
-      traefik.http.routers.knock.rule: "Host(`knock.example.com`) && Path(`/api/v1/knock`) && Method(`POST`)"
+      traefik.http.routers.knock.rule: "Host(`knock.example.com`)"
       traefik.http.routers.knock.entrypoints: websecure
       traefik.http.routers.knock.service: knock
       traefik.http.services.knock.loadbalancer.server.port: "9000"
+      traefik.http.routers.knock-admin.rule: "Host(`admin.example.com`)"
+      traefik.http.routers.knock-admin.entrypoints: websecure
+      traefik.http.routers.knock-admin.service: knock-admin
+      traefik.http.routers.knock-admin.middlewares: knock-lan@docker
+      traefik.http.middlewares.knock-lan.ipallowlist.sourcerange: "192.0.2.0/24"
+      traefik.http.services.knock-admin.loadbalancer.server.port: "9002"
       traefik.http.middlewares.knock-jellyfin.forwardauth.address: "http://knock-auth:9001/verify/jellyfin"
       traefik.http.middlewares.knock-jellyfin.forwardauth.trustForwardHeader: "false"
       traefik.http.middlewares.knock-jellyfin.forwardauth.authRequestHeaders: "X-Knock-Unused"

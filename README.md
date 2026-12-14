@@ -1,5 +1,7 @@
 # KnockKnock for TrueNAS and Traefik
 
+Start with the [portal setup and upgrade guide](PORTALS.md) for the user launcher, LAN-only administration, and existing installations. One container serves all three ports. No SMTP is required.
+
 A household PC sends an HTTPS POST with a unique bearer key. A successful renewal authorizes its source IP for 24 hours. Keep Jellyfin authentication enabled. This experimental project has no independent security audit.
 
 ## Docker image
@@ -8,7 +10,7 @@ Use `ghcr.io/matthewpayne/knocknock:latest` after the main branch build succeeds
 
 ## First run and upgrades
 
-Use one replica. The process runs as 568:568 and needs a writable private /data mount. Startup creates config.json and authorizations.json automatically. The initial configuration grants nobody access. The first key must be generated from the container shell. The built-in Docker health check tests both listeners and JSON storage. It does not test Traefik, DNS or TLS.
+Use one replica. The process runs as 568:568 and needs a writable private /data mount. Startup creates config.json and authorizations.json automatically. The initial configuration grants nobody access. Create keys in the admin portal or from the container shell. The built-in Docker health check tests all three listeners and JSON storage. It does not test Traefik, DNS or TLS.
 
 Legacy user arrays are copied to config.pre-v1.json before conversion. Existing grants are retained. Invalid JSON, unknown versions and a conflicting backup during migration cause startup to fail. Inspect the logs and back up /data before upgrades. To roll back to the old app, restore the pre-upgrade dataset first.
 
@@ -59,7 +61,7 @@ IPv4 prefixes range from 0 to 32 and IPv6 from 0 to 128. Use the network address
 ## 1. Deploy the container
 
 1. Create a dedicated private data directory under /mnt/POOL/knockknock/data, replacing POOL with your pool. Grant UID and GID 568 read, write and traverse access. Do not share this directory.
-2. In a separate local copy of compose.yaml verify the image tag and replace the data path and knock.example.com. Use your actual Traefik container name and shared Docker network. Set the same hostname in a private copy of Renew.ps1 before installation. Never enter a real key into the example configuration.
+2. In a separate local copy of compose.yaml verify the image tag and replace the storage path, public and admin hostnames and LAN ranges. Use your actual Traefik container name and shared Docker network. Set the same hostname in a private copy of Renew.ps1 before installation. Never enter a real key into the example configuration.
 3. TrueNAS Apps → Discover Apps → Install via YAML. Name it knockknock, paste the customized YAML and save. Use one replica and one key administrator at a time. Ensure Traefik and this container share the proxy bridge. The app publishes no host ports.
 4. Check the proxy resolves in the container shell. Expect an IP address.
 
@@ -106,8 +108,8 @@ To uninstall on Windows run the following from the extracted folder and separate
 
 ## Operations
 
-- POST /api/v1/knock is the only published KnockKnock route. A successful response includes expiry and application scopes. 401 means invalid key, 429 means the configured failure limit was reached, 403 suggests a source trust problem, 503 suggests storage or Docker DNS failure. Add edge rate limits for public use.
+- POST /api/v1/knock remains available alongside the browser portal. A successful response includes expiry and application scopes. 401 means invalid key, 429 means the configured failure limit was reached, 403 suggests a source trust problem, 503 suggests storage or Docker DNS failure. Add edge rate limits for public use.
 - Port 9001 is for Traefik verification only. Never publish it. ForwardAuth requests only the application decision. If KnockKnock is down, requests must fail closed. Test this before publishing.
 - To add another app, duplicate the three middleware labels with a unique name and /verify/APP path. Add the middleware to that app's router and issue keys with both scopes, e.g. issue family jellyfin abs. Restarting the service preserves active grants.
 - No public DNS, port forwarding or UniFi settings are changed by this package. Verify your public port assignment separately.
-- Local logic tests with Node 22: node test.js in a writable folder. The Docker image only includes app.js.
+- For local tests use Node 22, run `npm ci --ignore-scripts` and then `npm test` in a writable checkout.
