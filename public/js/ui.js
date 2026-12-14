@@ -82,8 +82,10 @@ const form = (op, fields, label, id = '') =>
   submit(label) +
   '</form>';
 const grid = (...children) => '<div class="grid">' + children.join('') + '</div>';
-const row = (label, detail, actions = '') =>
-  '<div class="row"><div><strong>' +
+const row = (label, detail, actions = '', leading = '') =>
+  '<div class="row">' +
+  leading +
+  '<div class="row-copy"><strong>' +
   esc(label) +
   '</strong><br><small>' +
   esc(detail) +
@@ -109,9 +111,13 @@ const code = (required = false) =>
     'inputmode="numeric" autocomplete="one-time-code" maxlength="6" ' + (required ? 'required' : ''),
   );
 const icon = (name, img) =>
-  img
-    ? '<img class="mark" alt="" src="' + esc(img) + '">'
-    : '<span class="mark">' + esc(name[0]?.toUpperCase()) + '</span>';
+  /^fluent:[a-z0-9_]+$/.test(img || '')
+    ? '<span aria-hidden="true" class="mark fluent"><span style="--glyph:url(/fluent/' +
+      img.slice(7) +
+      '.svg)"></span></span>'
+    : img
+      ? '<img class="mark" alt="" src="' + esc(img) + '">'
+      : '<span class="mark">' + esc(name[0]?.toUpperCase()) + '</span>';
 const brand = (b) => '<div class="brand">' + icon(b.title, b.logo) + esc(b.title) + '</div>';
 const mail = (email, subject, body, label) =>
   '<a class="button" href="mailto:' +
@@ -402,7 +408,7 @@ function appForm(a = {}) {
         ) +
         field('Launch URL', 'url', a.url, 'url', 'required placeholder="https://media.example.com"') +
         field('Description', 'description', a.description) +
-        assetField('Icon', 'icon', a.icon) +
+        iconPicker() +
         number('Sort order', 'order', a.order ?? 10, 0, 999) +
         toggle('Show in launcher', 'enabled', a.enabled ?? true) +
         toggle('Open in new tab', 'newTab', a.newTab ?? true),
@@ -410,6 +416,59 @@ function appForm(a = {}) {
       a.id,
     ),
   );
+  startPicker(dialog.querySelector('form'), a);
+}
+function buildPanel(build) {
+  if (!build) return '';
+  const ref = build.revision?.slice(0, 8) || 'Local build';
+  return section(
+    'System information',
+    '<div class="row"><div><strong>KnockKnock ' +
+      esc(build.version) +
+      '</strong><br><small>' +
+      esc(
+        [ref, build.architecture, build.created ? 'Built ' + when(build.created) : '']
+          .filter(Boolean)
+          .join(' · '),
+      ) +
+      '</small></div>' +
+      btn('Check for updates', 'checkUpdates') +
+      '</div><div id="update-status" role="status" aria-live="polite">Checking for updates…</div>',
+  );
+}
+async function updateStatus(force = false) {
+  const area = document.querySelector('#update-status');
+  if (!area) return;
+  const button = document.querySelector('[data-op="checkUpdates"]');
+  button.disabled = true;
+  area.textContent = 'Checking for updates…';
+  try {
+    const { status, remote, checked } = await api('checkUpdates', { force });
+    const build = current.data?.build;
+    if (!area.isConnected || !build) return;
+    const labels = {
+      local: 'Local build · no published revision to compare',
+      unknown: 'The latest image does not include version information.',
+      error: 'Cannot reach the registry. Try again later.',
+      available: 'Update available · ' + remote?.version,
+      current: 'Up to date',
+      ahead: 'Installed version is newer than the latest published image.',
+      different: 'Same version, different commit · ' + remote?.revision?.slice(0, 8),
+    };
+    let html = '<strong>' + esc(labels[status] || 'Unknown version') + '</strong>';
+    if (checked) html += '<br><small>Checked ' + esc(when(checked)) + '</small>';
+    if (status === 'available' || status === 'different') {
+      html +=
+        '<p>Back up /data. In TrueNAS, pull this image and redeploy the existing app.</p><code>' +
+        esc('ghcr.io/' + build.repository + ':' + remote.revision) +
+        '</code>';
+    }
+    area.innerHTML = html;
+  } catch (e) {
+    area.textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
 }
 function panel(d) {
   const user = (uid) => d.users.find((x) => x.id === uid)?.name || 'Unknown';
@@ -431,6 +490,7 @@ function panel(d) {
             ['Active user IPs', active.length],
           ].map(([k, n]) => section(k, '<div class="count">' + n + '</div>')),
         ) +
+        buildPanel(d.build) +
         (!d.apps.length
           ? section(
               'Start with your first application',
@@ -498,6 +558,7 @@ function panel(d) {
                 a.name,
                 a.slug + ' · ' + a.url,
                 btn('Edit', 'editApp', a.id) + btn('Delete', 'deleteApp', a.id, 'danger'),
+                icon(a.name, a.icon),
               ),
             )
             .join(''),
@@ -650,6 +711,7 @@ function admin(d) {
     '</h1>' +
     panel(d) +
     '</main>';
+  if (tab === 'Overview' && d.build) void updateStatus();
 }
 async function refresh() {
   current = await api('state');
@@ -707,8 +769,7 @@ document.addEventListener('submit', async (e) => {
       delete b.logo;
       delete b.background;
     }
-    if (action === 'app')
-      b.icon = await imageData(fd, 'icon', current.data.apps.find((a) => a.id === b.id)?.icon);
+    if (action === 'app') b.icon = f.picked;
     const r = await api(action, b);
     if (action === 'enroll') invite = null;
     if (action === 'setup') tab = 'Apps';
@@ -753,6 +814,7 @@ document.addEventListener('click', async (e) => {
       tab = id;
       return await refresh();
     }
+    if (op === 'checkUpdates') return await updateStatus(true);
     if (op === 'refresh') return await refresh();
     if (op === 'editApp') return appForm(d.apps.find((a) => a.id === id));
     if (op === 'editUser') return userForm(d.users.find((u) => u.id === id));

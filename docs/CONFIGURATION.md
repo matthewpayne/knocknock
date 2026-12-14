@@ -1,0 +1,43 @@
+# KnockKnock configuration
+
+## First run and upgrades
+
+Use one replica. The process runs as 568:568 and needs a writable private /data mount. Startup creates config.json and authorizations.json automatically. The initial configuration grants nobody access. Create keys in the admin portal or from the container shell. The built-in Docker health check tests all three listeners and JSON storage. It does not test Traefik, DNS or TLS.
+
+Legacy user arrays are copied to config.pre-v1.json before conversion. Existing grants are retained. Invalid JSON, unknown versions and a conflicting backup during migration cause startup to fail. Inspect the logs and back up /data before upgrades. To roll back to the old app, restore the pre-upgrade dataset first.
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "authorization_hours": 24,
+    "max_failed_attempts": 6,
+    "lockout_minutes": 15
+  },
+  "permanent_ips": [],
+  "users": []
+}
+```
+
+Keep real users intact when editing. Stop the app before manual edits. Environment settings override the file without overwriting it.
+
+| Variable | Effect |
+|---|---|
+| AUTHORIZATION_HOURS | 1–720 hours for new renewals. Keep above the six-hour Windows interval. |
+| MAX_FAILED_ATTEMPTS | 1–100 invalid keys per source address before blocking further knocks. |
+| LOCKOUT_MINUTES | 1–1440 minute fixed window starting at the first failed attempt. Counters reset on restart. |
+| PERMANENT_IPS | Comma-separated IPv4 or IPv6 addresses and CIDRs. Replaces permanent_ips, including when empty. Matches bypass the knock for **every protected app**. |
+| TRUSTED_PROXY | Traefik container DNS name on the shared network. |
+| DATA_DIR | JSON directory. Defaults to /data. Mount it persistently. |
+
+## Permanent addresses and CIDR ranges
+
+Edit only the `permanent_ips` field in the existing config.json. Keep your users and settings. This example allows one IPv4 subnet, a single IPv4 address and an IPv6 subnet.
+
+```json
+"permanent_ips": ["192.0.2.0/24", "198.51.100.42", "2001:db8:12::/64"]
+```
+
+Alternatively set `PERMANENT_IPS` under the container environment and recreate the container. The environment value replaces the JSON list. Remove the variable to use JSON again. An empty value disables all permanent grants.
+
+IPv4 prefixes range from 0 to 32 and IPv6 from 0 to 128. Use the network address for clarity. A /0 grants all addresses of that family. Invalid entries fail validation. Permanent rules have no expiry and apply across all protected applications. Only include networks you trust. A router address shared by multiple clients can unintentionally authorize them all.

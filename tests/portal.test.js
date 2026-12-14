@@ -8,8 +8,8 @@ const dir = (process.env.DATA_DIR = fs.mkdtempSync('portal-test-'));
 process.env.ADMIN_CIDRS = '192.168.7.0/24';
 process.env.ADMIN_ORIGIN = 'https://private.example.com:8442';
 const publicOrigin = (process.env.PORTAL_ORIGIN = 'https://portal.example.com:8442');
-const core = require('./app'),
-  portal = require('./portal');
+const core = require('../src/app'),
+  portal = require('../src/portal');
 const lan = '192.168.7.15',
   ip = '198.51.100.2',
   mobile = '203.0.113.18';
@@ -81,9 +81,39 @@ async function test() {
   assert.ok(!fs.existsSync(dir + '/setup.json'));
   await admin('setup', { ...settings, username: 'test', password, setup: 'invalid' }, 403);
   await admin('settings', { ...settings, days: 120 });
+  await endpoint('admin', lan, 'other')('iconCatalog', {}, 401);
+  const catalog = await admin('iconCatalog');
+  assert.ok(catalog.names.includes('video'));
+  for (const [route, type] of Object.entries({
+    '/': 'text/html', '/ui.js': 'text/javascript', '/icons.js': 'text/javascript',
+    '/style.css': 'text/css', '/fluent-license.txt': 'text/plain',
+  })) {
+    const asset = await fetch(url + route, { headers: { peer: ip, 'x-forwarded-proto': 'https' } });
+    assert.equal(asset.status, 200, route);
+    assert.equal(asset.headers.get('content-type').split(';')[0], type);
+    assert.ok((await asset.text()).trim(), route);
+  }
+  const glyph = await fetch(url + '/fluent/video.svg', {
+    headers: { peer: ip, 'x-forwarded-proto': 'https' },
+  });
+  assert.equal(glyph.status, 200);
+  assert.match(await glyph.text(), /<svg/);
+  await admin(
+    'app',
+    {
+      slug: 'broken',
+      name: 'Invalid',
+      url: 'https://invalid.example.com',
+      icon: 'fluent:../bad',
+      description: '',
+      order: 1,
+    },
+    400,
+  );
   await admin('app', {
     slug: 'media',
     name: 'Media',
+    icon: 'fluent:video',
     url: 'https://media.example.com',
     enabled: true,
     order: 1,
@@ -101,6 +131,17 @@ async function test() {
   await admin('user', profile);
   const data = (await admin('state')).data;
   assert.equal(data.days, 120);
+  assert.equal(data.build.version, require('../src/updates').installed.version);
+  await endpoint('admin', lan, 'signed-out')('checkUpdates', {}, 401);
+  const updates = require('../src/updates');
+  const original = updates.check;
+  try {
+    updates.check = async (force) => ({ status: force ? 'manual' : 'automatic' });
+    assert.equal((await admin('checkUpdates', { force: true })).status, 'manual');
+    assert.equal((await admin('checkUpdates')).status, 'automatic');
+  } finally {
+    updates.check = original;
+  }
   const id = data.users[0].id;
   const invitation = (await admin('invite', { id })).invitation;
   const pending = (await admin('state')).data.invites[0];

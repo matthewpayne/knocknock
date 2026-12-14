@@ -2,6 +2,7 @@
 const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
+const updates = require('./updates');
 const OTP = require('otpauth'),
   QR = require('qrcode');
 const { dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
@@ -12,10 +13,26 @@ const token = () => crypto.randomBytes(32).toString('hex');
 const sessions = new Map(),
   attempts = new Map();
 const cookieName = (admin) => (admin ? '__Host-kk-admin' : '__Host-kk-device');
+const iconDir = path.join(path.dirname(require.resolve('@fluentui/svg-icons/package.json')), 'icons');
+const fluent = new Set(
+  fs
+    .readdirSync(iconDir)
+    .filter((name) => /^[a-z0-9_]+_24_regular\.svg$/.test(name))
+    .map((name) => name.replace(/_24_regular\.svg$/, '')),
+);
+function appIcon(value) {
+  if (typeof value === 'string' && value.startsWith('fluent:')) {
+    check(fluent.has(value.slice(7)), 'Choose an available Fluent icon');
+    return value;
+  }
+  return asset(value);
+}
 const files = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/ui.js': ['ui.js', 'text/javascript'],
-  '/style.css': ['style.css', 'text/css'],
+  '/icons.js': ['../public/js/icons.js', 'text/javascript'],
+  '/fluent-license.txt': ['../licenses/FLUENT-LICENSE.txt', 'text/plain; charset=utf-8'],
+  '/': ['../public/index.html', 'text/html; charset=utf-8'],
+  '/ui.js': ['../public/js/ui.js', 'text/javascript'],
+  '/style.css': ['../public/css/style.css', 'text/css'],
 };
 function check(ok, message = 'Request denied', code = 400) {
   if (!ok) throw Object.assign(Error(message), { status: code });
@@ -204,6 +221,7 @@ function adminInfo(s) {
     days: s.days,
     daysMax: s.daysMax,
     paused: !!s.paused,
+    build: updates.installed,
     username: s.admin.name,
     mfa: !!s.admin.secret,
     users: s.users.map(({ pin, ...u }) => ({ ...u, hasPin: !!pin })),
@@ -410,7 +428,7 @@ function adminAction(s, b, ip, session, key, res) {
         slug,
         name: text(b.name) || slug,
         url: link(b.url),
-        icon: asset(b.icon),
+        icon: appIcon(b.icon),
         description: text(b.description, 140),
         order: num(b.order, 0, 999),
         enabled: b.enabled === true,
@@ -638,6 +656,12 @@ async function handle(req, res, admin, ip) {
       'Check portal HTTPS origin',
       403,
     );
+    const symbol = /^\/fluent\/([a-z0-9_]+)\.svg$/.exec(req.url);
+    if (req.method === 'GET' && symbol && fluent.has(symbol[1])) {
+      res.setHeader('Content-Type', 'image/svg+xml');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.end(fs.readFileSync(path.join(iconDir, symbol[1] + '_24_regular.svg')));
+    }
     const file = files[req.url];
     if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
       res.setHeader('Content-Type', file[1]);
@@ -683,6 +707,14 @@ async function handle(req, res, admin, ip) {
       });
     }
     if (!admin) return reply(res, publicAction(s, b, ip, key, res));
+    if (b.action === 'iconCatalog') {
+      check(auth, 'Sign in again', 401);
+      return reply(res, { names: [...fluent].sort() });
+    }
+    if (b.action === 'checkUpdates') {
+      check(auth, 'Sign in again', 401);
+      return reply(res, await updates.check(b.force === true));
+    }
     const result = adminAction(s, b, ip, auth, key, res);
     if (result.qr) result.qr = await QR.toDataURL(result.qr);
     return reply(res, result);

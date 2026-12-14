@@ -394,3 +394,67 @@ dialog.preview {
 .preview-body button:disabled {
   cursor: default;
 }
+.row-copy {
+  flex: 1 1 170px;
+}
+.icon-picker {
+  min-width: 0;
+}
+.icon-sample {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.icon-sample .mark {
+  width: 54px;
+  height: 54px;
+}
+.fluent span {
+  width: 65%;
+  height: 65%;
+  background: currentColor;
+  mask: var(--glyph) center/contain no-repeat;
+  -webkit-mask: var(--glyph) center/contain no-repeat;
+}
+.icon-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(49px, 1fr));
+  gap: 6px;
+}
+.icon-options button {
+  padding: 3px;
+}
+.icon-options button[aria-pressed='true'] {
+  outline: 3px solid var(--accent);
+}
+.icon-options .mark {
+  width: 36px;
+  height: 36px;
+}
+.icon-pages {
+  margin: 12px 0;
+}
+.icon-picker summary {
+  font-weight: 600;
+  margin: 8px 0;
+}
+#update-status {
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+img.mark {
+  display: block;
+  border-radius: 0;
+  background-color: transparent;
+  object-fit: contain;
+}
+.icon-sample img.mark {
+  background: repeating-conic-gradient(#d2d8d6 0 25%, #fff 0 50%) 50% / 14px 14px;
+}
+.image-tools {
+  margin: 0 0 16px;
+}
+.image-tools .actions {
+  margin-top: 8px;
+}

@@ -1,0 +1,21 @@
+# KnockKnock API
+
+## Renew an address
+
+Send `POST /api/v1/knock` over HTTPS through the public Traefik router to port 9000. Use the header `Authorization: Bearer <key>` with a 64-character hexadecimal key. No request body is required. The server uses the caller's address and the applications assigned to the key.
+
+A successful request returns HTTP 200 with a JSON response like this example.
+
+```json
+{"expires":"2030-01-01T12:00:00.000Z","applications":["jellyfin"]}
+```
+
+For 401, check the key. For 403, check the emergency pause and proxy trust. For 429, wait for the failure window to expire. For 503, check storage and Docker DNS. Keep keys out of URLs and logs.
+
+## Verify an application
+
+Traefik sends `GET /verify/jellyfin` to the private listener on port 9001. Substitute the configured application ID for other services. HTTP 204 allows the request through to the application. HTTP 403 denies it. Keep this listener private and require the application's own login.
+
+## Health
+
+Inside the container run `node /app/app.js health` to check all three listeners. Follow the [installation guide](INSTALLATION.md) to test routing and TLS.

@@ -60,3 +60,9 @@ In Users, Copy link retrieves a pending single-use invitation without changing i
 Preview home shows the selected user's enabled applications, branding and icons in grid or list view. Dates and IP are illustrative. It does not enroll a device or change access.
 
 Pause all access persists until an administrator selects Resume access. ForwardAuth rejects subsequent requests including permanent IPs and existing browser or automation grants. Renewals and enrollment are blocked. Current grants keep expiring while paused. Administration remains available. Existing connections and routes that bypass KnockKnock are unaffected. Revoke any compromised keys and devices before resuming.
+
+## Application icons
+
+In Apps choose Add application or Edit. The sample shows your current uploaded image, selected Microsoft Fluent icon, or name initial. Use the search box under Choose a Microsoft Fluent icon and select a symbol. Save the application. Use initial removes a custom image or icon. Images stay in the private data volume. The Docker image bundles the Fluent System Icons package locally under the MIT license (see FLUENT-LICENSE.txt).
+
+The checkerboard in the editor shows transparent pixels. Use Trim padding to crop unused transparent margins. Remove white border clears near-white pixels connected to the edges and trims the result. These optional edits produce a PNG up to 240 pixels on the longest side. Review the preview, especially if the artwork has white edges. Undo edits restores the selected source before saving. Unedited uploads keep their original bytes.

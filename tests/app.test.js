@@ -1,6 +1,6 @@
 const fs=require('node:fs'),assert=require('node:assert/strict');
 process.env.DATA_DIR=fs.mkdtempSync('test-data-');
-const {engine,write,hash,client,read,initialize,effective,manage}=require('./app');
+const {engine,write,hash,client,read,initialize,effective,manage}=require('../src/app');
 const token='a'.repeat(64), ip='192.0.2.1', second='192.0.2.2';
 let now=1,run=engine(()=>now);
 const knock=(addr)=>run(false,'POST','/api/v1/knock',{authorization:'Bearer '+token},addr)[0];

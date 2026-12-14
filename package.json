@@ -1,12 +1,13 @@
 {
   "name": "knocknock",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "scripts": {
-    "test": "node test.js && node portal.test.js",
-    "start": "node app.js"
+    "test": "node tests/app.test.js && node tests/portal.test.js && node tests/updates.test.js",
+    "start": "node src/app.js"
   },
   "dependencies": {
+    "@fluentui/svg-icons": "1.1.348",
     "otpauth": "9.6.0",
     "qrcode": "1.5.4"
   }
