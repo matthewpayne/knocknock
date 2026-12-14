@@ -1,4 +1,4 @@
-# KnockKnock for TrueNAS and Traefik
+# knocknock for TrueNAS and Traefik
 
 [![Build and publish](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml/badge.svg)](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml)
 [![Docker image](https://img.shields.io/badge/GHCR-knocknock-blue)](https://github.com/matthewpayne/knocknock/pkgs/container/knocknock)

@@ -1,12 +1,17 @@
 [CmdletBinding()]
 param([switch]$Install,[switch]$Remove,[switch]$Check)
 $ErrorActionPreference = 'Stop'
-$root = Join-Path $env:LOCALAPPDATA 'KnockKnock'
+# Reuse the existing task and credentials when upgrading an older client.
+$clientName = 'knocknock'
+if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'KnockKnock\credential.xml')) {
+    $clientName = 'KnockKnock'
+}
+$root = Join-Path $env:LOCALAPPDATA $clientName
 $secret = Join-Path $root 'credential.xml'
 $scriptPath = Join-Path $root 'Renew.ps1'
 $config = Join-Path $root 'endpoint.txt'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$name = 'KnockKnock-' + $identity.User.Value
+$name = $clientName + '-' + $identity.User.Value
 if ($Check) {
     Get-ScheduledTaskInfo -TaskName $name | Select-Object LastRunTime,LastTaskResult,NextRunTime
     Get-Content (Join-Path $root 'last-run.txt')

@@ -63,6 +63,11 @@ async function test() {
   await endpoint('admin', ip)('state', {}, 403);
   await admin('state', {}, 403, { origin: publicOrigin });
   assert.equal((await admin('state')).setup, true);
+  const initial = core.read('portal');
+  assert.equal(initial.brand.title, 'knocknock');
+  initial.brand.title = 'KnockKnock';
+  core.write('portal', initial);
+  assert.equal((await user('state')).brand.title, 'knocknock');
   const password = crypto.randomBytes(22).toString('hex');
   const settings = {
     url: publicOrigin,
@@ -78,6 +83,7 @@ async function test() {
     },
   };
   await admin('setup', { ...settings, username: 'test', password, setup: core.read('setup').key });
+  assert.equal((await user('state')).brand.title, 'Demo');
   assert.ok(!fs.existsSync(dir + '/setup.json'));
   await admin('setup', { ...settings, username: 'test', password, setup: 'invalid' }, 403);
   await admin('settings', { ...settings, days: 120 });

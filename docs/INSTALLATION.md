@@ -1,4 +1,4 @@
-# Install KnockKnock on TrueNAS
+# Install knocknock on TrueNAS
 
 Review [storage and configuration](CONFIGURATION.md) and the [portal guide](PORTALS.md) before starting. Use the [Compose example](../compose.yaml) and the [Windows client](../scripts/Renew.ps1) from this repository.
 
@@ -14,12 +14,12 @@ Review [storage and configuration](CONFIGURATION.md) and the [portal guide](PORT
 
 1. Create a dedicated private data directory under /mnt/POOL/knockknock/data, replacing POOL with your pool. Grant UID and GID 568 read, write and traverse access. Do not share this directory.
 2. In a separate local copy of compose.yaml verify the image tag and replace the storage path, public and admin hostnames and LAN ranges. Use your actual Traefik container name and shared Docker network. Set the same hostname in a private copy of Renew.ps1 before installation. Never enter a real key into the example configuration.
-3. TrueNAS Apps → Discover Apps → Install via YAML. Name it knockknock, paste the customized YAML and save. Use one replica and one key administrator at a time. Ensure Traefik and this container share the proxy bridge. The app publishes no host ports.
+3. TrueNAS Apps → Discover Apps → Install via YAML. Name it knocknock, paste the customized YAML and save. Use one replica and one key administrator at a time. Ensure Traefik and this container share the proxy bridge. The app publishes no host ports.
 4. Check the proxy resolves in the container shell. Expect an IP address.
 
     node -e "require('node:dns').resolve4('ix-traefik-traefik-1',console.log)"
 
-## 2. Manage keys from the KnockKnock container shell
+## 2. Manage keys from the knocknock container shell
 
     node /app/app.js issue parents jellyfin
     node /app/app.js list
@@ -39,7 +39,7 @@ On a LAN PC with working DNS and trusted TLS, before issuing a renewal run
 
     curl.exe -i https://jellyfin.example.com:8442/
 
-Expect 403. A 200 or 302 at this point means the protection is missing. Do not publish. A 404 or 5xx indicates a route, Docker DNS or service problem. Check the Traefik and KnockKnock logs. Check that you are testing the correct proxy.
+Expect 403. A 200 or 302 at this point means the protection is missing. Do not publish. A 404 or 5xx indicates a route, Docker DNS or service problem. Check the Traefik and knocknock logs. Check that you are testing the correct proxy.
 
 ## 4. Install Windows renewal
 
@@ -47,7 +47,7 @@ Use Windows PowerShell 5.1 as the family member who normally signs in. Review Re
 
     .\Renew.ps1 -Install
 
-Choose 8442 for LAN testing or 443 for a working external HTTPS route. Paste the household key at the hidden prompt. The script saves an encrypted Windows DPAPI credential and a copy of the script under the current user's LocalAppData KnockKnock folder. It registers a limited interactive task, renews immediately, then runs every six hours and at logon. It retries failures after 15 minutes up to three times. The account must be signed in. A locked PC is fine. The task cannot renew during shutdown or sleep. Missed runs are requested at the next opportunity. If the address changes, run the script manually or wait for the next renewal.
+Choose 8442 for LAN testing or 443 for a working external HTTPS route. Paste the household key at the hidden prompt. The script saves an encrypted Windows DPAPI credential and a copy of the script under the current user's LocalAppData `knocknock` folder (existing clients retain their `KnockKnock` folder and task name). It registers a limited interactive task, renews immediately, then runs every six hours and at logon. It retries failures after 15 minutes up to three times. The account must be signed in. A locked PC is fine. The task cannot renew during shutdown or sleep. Missed runs are requested at the next opportunity. If the address changes, run the script manually or wait for the next renewal.
 
     .\Renew.ps1 -Check
     .\Renew.ps1
@@ -61,7 +61,7 @@ To uninstall on Windows run the following from the scripts folder and separately
 ## Operations
 
 - POST /api/v1/knock remains available alongside the browser portal. A successful response includes expiry and application scopes. 401 means invalid key, 429 means the configured failure limit was reached, 403 can indicate paused access or a source trust problem, 503 suggests storage or Docker DNS failure. Add edge rate limits for public use.
-- Port 9001 is for Traefik verification only. Never publish it. ForwardAuth requests only the application decision. If KnockKnock is down, requests must fail closed. Test this before publishing.
+- Port 9001 is for Traefik verification only. Never publish it. ForwardAuth requests only the application decision. If knocknock is down, requests must fail closed. Test this before publishing.
 - To add another app, duplicate the three middleware labels with a unique name and /verify/APP path. Add the middleware to that app's router and issue keys with both scopes, e.g. issue family jellyfin abs. Restarting the service preserves active grants.
 - No public DNS, port forwarding or UniFi settings are changed by this package. Verify your public port assignment separately.
 - For local tests use Node 22, run `npm ci --ignore-scripts` and then `npm test` in a writable checkout.

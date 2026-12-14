@@ -1,4 +1,4 @@
-# KnockKnock configuration
+# knocknock configuration
 
 ## First run and upgrades
 

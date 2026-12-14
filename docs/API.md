@@ -1,4 +1,4 @@
-# KnockKnock API
+# knocknock API
 
 ## Renew an address
 

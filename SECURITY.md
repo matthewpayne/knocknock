@@ -1,6 +1,6 @@
 # Security
 
-KnockKnock grants access by IP address. Other people sharing an authorized address may reach the same sign-in page. Keep authentication enabled on each protected application.
+knocknock grants access by IP address. Other people sharing an authorized address may reach the same sign-in page. Keep authentication enabled on each protected application.
 
 - Restrict the admin portal on port 9002 to trusted LAN clients. Keep port 9001 private to Traefik.
 - Verify the client IP received through Traefik. Close alternate routes to protected services and test denial from an unauthorized network.

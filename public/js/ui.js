@@ -129,7 +129,7 @@ const mail = (email, subject, body, label) =>
   '">' +
   esc(label) +
   '</a>';
-const fallback = { title: 'KnockKnock', accent: '#12765b', theme: 'light' };
+const fallback = { title: 'knocknock', accent: '#12765b', theme: 'light' };
 function style(b) {
   const e = document.documentElement;
   document.title = b.title;
@@ -317,7 +317,7 @@ function adminGate(s) {
   if (s.setup) {
     gate(
       fallback,
-      '<h1>Set up KnockKnock</h1><p>Use the one-time setup key from the container shell. You can change these settings later.</p><pre>cat /data/setup.json</pre>' +
+      '<h1>Set up knocknock</h1><p>Use the one-time setup key from the container shell. You can change these settings later.</p><pre>cat /data/setup.json</pre>' +
         form(
           'setup',
           '<fieldset><legend>1 · Administrator</legend>' +
@@ -423,7 +423,7 @@ function buildPanel(build) {
   const ref = build.revision?.slice(0, 8) || 'Local build';
   return section(
     'System information',
-    '<div class="row"><div><strong>KnockKnock ' +
+    '<div class="row"><div><strong>knocknock ' +
       esc(build.version) +
       '</strong><br><small>' +
       esc(
@@ -848,7 +848,7 @@ document.addEventListener('click', async (e) => {
     if (op === 'pause' || op === 'resume') {
       const question =
         op === 'pause'
-          ? 'Block new requests to every KnockKnock-protected app, including permanent IPs and API renewals? Existing streams may continue. Administration stays available.'
+          ? 'Block new requests to every knocknock-protected app, including permanent IPs and API renewals? Existing streams may continue. Administration stays available.'
           : 'Resume access for permanent IPs and all unexpired grants?';
       if (!confirm(question)) return;
       await api(op);

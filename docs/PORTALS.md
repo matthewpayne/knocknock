@@ -1,13 +1,13 @@
 # Portal setup on TrueNAS
 
-Use one KnockKnock container, one private persistent /data mount and one shared Docker bridge named proxy. No extra containers, SMTP provider, host port bindings or new Docker networks are needed. The admin and public services share a process and data directory. This separates routes and access policies, not host security boundaries.
+Use one knocknock container, one private persistent /data mount and one shared Docker bridge named proxy. No extra containers, SMTP provider, host port bindings or new Docker networks are needed. The admin and public services share a process and data directory. This separates routes and access policies, not host security boundaries.
 
 ## Upgrade an existing installation
 
 1. Back up the entire private /data volume, including config.json and authorizations.json. Keep the old image tag. Pull the new image after GitHub Actions succeeds. TrueNAS users can keep their existing ixVolume mounted at /data (UID and GID 568). Do not replace a working ixVolume with the example bind mount. Run exactly one replica.
 2. Use two different HTTPS hostnames with trusted certificates. Resolve the administrator name only on your LAN. Block external access to management at the firewall. Use the port your browser actually connects to, including :8442 if needed. Both hosts must reach Traefik directly so the forwarded IP is the client address. Keep the Docker API private and the Traefik dashboard off the Internet.
 3. Keep the existing trusted proxy and shared network. Set ADMIN_ORIGIN to the exact admin HTTPS origin and ADMIN_CIDRS to your private management network or laptop IP. Comma-separated IPs and CIDRs are allowed. Missing admin configuration denies access. Only RFC1918 IPv4 and unique-local IPv6 client addresses are eligible. Do not allow a router or upstream proxy address that represents untrusted clients.
-4. Apply the labels in compose.yaml to the existing app. Replace the example hostnames and both instances of the documentation subnet. The public router must match the whole portal hostname. Remove its old Path and Method conditions. Both routers require an explicit service because Traefik sees multiple ports. The websecure entrypoint must have TLS enabled. Do not attach KnockKnock authentication to either portal.
+4. Apply the labels in compose.yaml to the existing app. Replace the example hostnames and both instances of the documentation subnet. The public router must match the whole portal hostname. Remove its old Path and Method conditions. Both routers require an explicit service because Traefik sees multiple ports. The websecure entrypoint must have TLS enabled. Do not attach knocknock authentication to either portal.
 5. Keep the ForwardAuth middleware and application labels. Use a separate middleware per app with its own scope. Leave the verification endpoint off all public routers.
 
 | Port | Access | Function |
@@ -20,7 +20,7 @@ Both LAN checks must pass. Do not route through a CDN or upstream proxy that hid
 
 ## Setup
 
-Open the admin hostname. In the KnockKnock container shell, read the single-use setup key.
+Open the admin hostname. In the knocknock container shell, read the single-use setup key.
 
     cat /data/setup.json
 
@@ -44,7 +44,7 @@ In TrueNAS Shell use these read-only commands.
     sudo docker network inspect proxy --format '{{range .Containers}}{{println .Name .IPv4Address}}{{end}}'
     sudo docker network inspect ix-jellyfin_default --format '{{range .Containers}}{{println .Name .IPv4Address}}{{end}}'
 
-Compare the Docker addresses with Traefik's HTTP Services list. The two portal service URLs should have the same proxy IP and ports 9000 and 9002. The Jellyfin service should show its own container IP on 8096. ForwardAuth uses knock-auth:9001, where knock-auth is the proxy network alias. No host port mapping is required for any of these three KnockKnock ports.
+Compare the Docker addresses with Traefik's HTTP Services list. The two portal service URLs should have the same proxy IP and ports 9000 and 9002. The Jellyfin service should show its own container IP on 8096. ForwardAuth uses knock-auth:9001, where knock-auth is the proxy network alias. No host port mapping is required for any of these three knocknock ports.
 
 ## Acceptance checks
 
@@ -59,7 +59,7 @@ In Users, Copy link retrieves a pending single-use invitation without changing i
 
 Preview home shows the selected user's enabled applications, branding and icons in grid or list view. Dates and IP are illustrative. It does not enroll a device or change access.
 
-Pause all access persists until an administrator selects Resume access. ForwardAuth rejects subsequent requests including permanent IPs and existing browser or automation grants. Renewals and enrollment are blocked. Current grants keep expiring while paused. Administration remains available. Existing connections and routes that bypass KnockKnock are unaffected. Revoke any compromised keys and devices before resuming.
+Pause all access persists until an administrator selects Resume access. ForwardAuth rejects subsequent requests including permanent IPs and existing browser or automation grants. Renewals and enrollment are blocked. Current grants keep expiring while paused. Administration remains available. Existing connections and routes that bypass knocknock are unaffected. Revoke any compromised keys and devices before resuming.
 
 ## Application icons
 

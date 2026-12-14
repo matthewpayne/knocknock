@@ -113,6 +113,7 @@ function store() {
   const s = read('portal');
   if (!s || s.version !== 1 || !Array.isArray(s.users) || !Array.isArray(s.devices) || !Array.isArray(s.apps))
     throw Error('Invalid portal data');
+  if (s.brand?.title === 'KnockKnock') s.brand.title = 'knocknock';
   return s;
 }
 // A per-installation secret lets an administrator reconstruct a pending link
@@ -142,7 +143,7 @@ function init() {
       version: 1,
       admin: null,
       brand: {
-        title: 'KnockKnock',
+        title: 'knocknock',
         message: 'Secure access to your applications',
         accent: '#12765b',
         theme: 'light',
@@ -253,7 +254,7 @@ function authenticate(res) {
 }
 function otp(secret) {
   return new OTP.TOTP({
-    issuer: 'KnockKnock',
+    issuer: 'knocknock',
     label: 'Administrator',
     secret: OTP.Secret.fromBase32(secret),
     algorithm: 'SHA1',
@@ -301,7 +302,7 @@ function settings(s, b) {
     'Check appearance',
   );
   s.brand = {
-    title: text(a.title, 60) || 'KnockKnock',
+    title: text(a.title, 60) || 'knocknock',
     message: text(a.message, 180),
     footer: text(a.footer, 160),
     support: mail(a.support),
