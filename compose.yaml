@@ -1,0 +1,33 @@
+services:
+  knock:
+    image: ghcr.io/matthewpayne/knocknock:1.0.0
+    restart: unless-stopped
+    user: "568:568"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Optional overrides. Uncomment only to replace stored settings.
+      # AUTHORIZATION_HOURS: '24'
+      # MAX_FAILED_ATTEMPTS: '6'
+      # LOCKOUT_MINUTES: '15'
+      # PERMANENT_IPS: '192.0.2.1,2001:db8::1'
+      TRUSTED_PROXY: ix-traefik-traefik-1
+    volumes:
+      - /mnt/POOL/knockknock/data:/data
+    networks:
+      proxy:
+        aliases: [knock-auth]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: proxy
+      traefik.http.routers.knock.rule: "Host(`knock.example.com`) && Path(`/api/v1/knock`) && Method(`POST`)"
+      traefik.http.routers.knock.entrypoints: websecure
+      traefik.http.routers.knock.service: knock
+      traefik.http.services.knock.loadbalancer.server.port: "9000"
+      traefik.http.middlewares.knock-jellyfin.forwardauth.address: "http://knock-auth:9001/verify/jellyfin"
+      traefik.http.middlewares.knock-jellyfin.forwardauth.trustForwardHeader: "false"
+      traefik.http.middlewares.knock-jellyfin.forwardauth.authRequestHeaders: "X-Knock-Unused"
+networks:
+  proxy:
+    external: true

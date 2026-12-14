@@ -1,0 +1,12 @@
+*
+!/.github/
+!/.github/workflows/
+!/.github/workflows/publish.yml
+!/.gitignore
+!/.dockerignore
+!/Dockerfile
+!/README.md
+!/Renew.ps1
+!/compose.yaml
+!/app.js
+!/test.js
