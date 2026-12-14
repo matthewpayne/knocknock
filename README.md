@@ -4,7 +4,7 @@ A household PC sends an HTTPS POST with a unique bearer key. A successful renewa
 
 ## Docker image
 
-Use `ghcr.io/matthewpayne/knocknock:1.0.0` for the release or `:latest` for main. The package owner must allow public pulls in GitHub Packages or configure authenticated pulls. GitHub Actions tests the service, smoke tests its AMD64 container and builds Linux AMD64 and ARM64 images. Every push to main publishes latest and a commit tag. A Git tag such as v1.0.0 publishes 1.0.0. Forks publish under their own repository name. Keep private files outside the repository.
+Use `ghcr.io/matthewpayne/knocknock:latest` after the main branch build succeeds. For reproducible deployments, replace `latest` with the tested commit SHA. Version 1.0.0 only accepts individual addresses. The package owner must allow public pulls in GitHub Packages or configure authenticated pulls. GitHub Actions tests the service, smoke tests its AMD64 container and builds Linux AMD64 and ARM64 images. Every push to main publishes latest and a commit tag. A Git tag such as v1.0.0 publishes 1.0.0. Forks publish under their own repository name. Keep private files outside the repository.
 
 ## First run and upgrades
 
@@ -32,9 +32,21 @@ Keep real users intact when editing. Stop the app before manual edits. Environme
 | AUTHORIZATION_HOURS | 1–720 hours for new renewals. Keep above the six-hour Windows interval. |
 | MAX_FAILED_ATTEMPTS | 1–100 invalid keys per source address before blocking further knocks. |
 | LOCKOUT_MINUTES | 1–1440 minute fixed window starting at the first failed attempt. Counters reset on restart. |
-| PERMANENT_IPS | Comma-separated exact addresses replacing permanent_ips. Empty clears the override list. These IPs bypass the knock for **every protected app**. No CIDR. |
+| PERMANENT_IPS | Comma-separated IPv4 or IPv6 addresses and CIDRs. Replaces permanent_ips, including when empty. Matches bypass the knock for **every protected app**. |
 | TRUSTED_PROXY | Traefik container DNS name on the shared network. |
 | DATA_DIR | JSON directory. Defaults to /data. Mount it persistently. |
+
+## Permanent addresses and CIDR ranges
+
+Edit only the `permanent_ips` field in the existing config.json. Keep your users and settings. This example allows one IPv4 subnet, a single IPv4 address and an IPv6 subnet.
+
+```json
+"permanent_ips": ["192.0.2.0/24", "198.51.100.42", "2001:db8:12::/64"]
+```
+
+Alternatively set `PERMANENT_IPS` under the container environment and recreate the container. The environment value replaces the JSON list. Remove the variable to use JSON again. An empty value disables all permanent grants.
+
+IPv4 prefixes range from 0 to 32 and IPv6 from 0 to 128. Use the network address for clarity. A /0 grants all addresses of that family. Invalid entries fail validation. Permanent rules have no expiry and apply across all protected applications. Only include networks you trust. A router address shared by multiple clients can unintentionally authorize them all.
 
 ## Before deployment
 

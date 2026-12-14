@@ -19,6 +19,27 @@ try {
   assert.equal(verify(ip),204);
   assert.equal(verify(second),403);
   delete process.env.PERMANENT_IPS;
+  write('config',{...config,permanent_ips:['192.0.2.64/26','2001:db8:1::/64',ip,'2001:db8::1']});
+  for(const addr of [ip,'192.0.2.64','192.0.2.127','2001:db8:1::','2001:db8:1:0:ffff:ffff:ffff:ffff','2001:0db8::1'])
+    assert.equal(verify(addr),204,addr);
+  for(const addr of [second,'192.0.2.63','192.0.2.128','2001:db8:2::','::ffff:192.0.2.64'])
+    assert.equal(verify(addr),403,addr);
+  process.env.PERMANENT_IPS='192.0.2.2/32, 2001:db8::2/128, 198.51.100.0/24';
+  assert.equal(verify(ip),403);
+  assert.equal(verify(second),204);
+  assert.equal(verify('2001:db8::2'),204);
+  assert.equal(verify('198.51.100.42'),204);
+  for(const cidr of ['192.0.2.0/33','::/129','::/-1','::/','::/01','::/64/2','::/1.5','bad/24','fe80::1%eth0/64']) {
+    process.env.PERMANENT_IPS=cidr;
+    assert.throws(effective,/Invalid permanent_ips/);
+  }
+  process.env.PERMANENT_IPS='';
+  assert.equal(verify(ip),403);
+  delete process.env.PERMANENT_IPS;
+  write('config',{...config,permanent_ips:['192.0.2.1/99']});
+  assert.throws(initialize,/Invalid permanent_ips/);
+  write('config',config);
+  assert.equal(verify(ip),403);
   process.env.AUTHORIZATION_HOURS='2';
   assert.equal(knock(ip),200);
   assert.equal(read('authorizations')[0].until,now+7200000);

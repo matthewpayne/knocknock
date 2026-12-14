@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
 const {randomBytes, createHash} = require('node:crypto');
-const {isIP} = require('node:net');
+const {isIP, BlockList} = require('node:net');
 const dns = require('node:dns').promises;
 const dir = process.env.DATA_DIR || '/data';
 const hash = s => createHash('sha256').update(s).digest('hex');
@@ -17,12 +17,37 @@ function write(file,data) {
 }
 const defaults = {authorization_hours:24, max_failed_attempts:6, lockout_minutes:15};
 const ranges = {authorization_hours:720, max_failed_attempts:100, lockout_minutes:1440};
+// Separate address families so IPv4-mapped IPv6 cannot match an IPv4 rule.
+let cachedRules;
+function permanentRules(entries) {
+  const key=JSON.stringify(entries);
+  if(cachedRules && cachedRules.key===key) return cachedRules;
+  const lists={4:new BlockList(),6:new BlockList()};
+  for(const [i,entry] of entries.entries()) {
+    const parts=typeof entry==='string' ? entry.split('/') : [];
+    const [address,prefix]=parts;
+    const family=isIP(address);
+    const bits=family===4 ? 32 : 128;
+    if(!family || address.includes('%') || parts.length>2 ||
+       (prefix!==undefined && (!/^(0|[1-9][0-9]{0,2})$/.test(prefix) || Number(prefix)>bits)))
+      throw Error('Invalid permanent_ips entry at index '+i+' (expected IP or CIDR)');
+    const type=family===4 ? 'ipv4' : 'ipv6';
+    if(prefix===undefined) lists[family].addAddress(address,type);
+    else lists[family].addSubnet(address,Number(prefix),type);
+  }
+  cachedRules={key, matches(ip) {
+    const family=isIP(ip);
+    return !!family && !ip.includes('%') && lists[family].check(ip,family===4?'ipv4':'ipv6');
+  }};
+  return cachedRules;
+}
 function validate(config) {
   if(config?.version!==1 || !Array.isArray(config.users) ||
     !config.users.every(k=>typeof k?.name==='string' && valid(k.name) && /^[a-f0-9]{64}$/.test(k.digest) &&
       Array.isArray(k.apps) && k.apps.every(valid)) ||
-    !Array.isArray(config.permanent_ips) || !config.permanent_ips.every(ip=>typeof ip==='string' && isIP(ip)))
+    !Array.isArray(config.permanent_ips))
     throw Error('Invalid config.json or unsupported version');
+  permanentRules(config.permanent_ips);
   if(!config.settings || Object.keys(config.settings).some(k=>!Object.hasOwn(defaults,k)))
     throw Error('Missing or unsupported settings in config.json');
   for(const key of Object.keys(defaults)) {
@@ -88,7 +113,7 @@ function engine(clock=Date.now) {
     const {users,settings,permanent_ips}=effective();
     if(verify) {
       if(!match||method!=='GET') return [403];
-      const active=permanent_ips.includes(ip)||users.some(k=>k.apps.includes(match[1])&&grants.some(g=>g.digest===k.digest&&g.ip===ip&&Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
+      const active=permanentRules(permanent_ips).matches(ip)||users.some(k=>k.apps.includes(match[1])&&grants.some(g=>g.digest===k.digest&&g.ip===ip&&Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
       return [active?204:403];
     }
     if(method!=='POST'||url!=='/api/v1/knock') return [404];
