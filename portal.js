@@ -98,7 +98,19 @@ function store() {
     throw Error('Invalid portal data');
   return s;
 }
+// A per-installation secret lets an administrator reconstruct a pending link
+// without storing the bearer token in the portal database or returning it in lists.
+function invitationToken(i) {
+  const secret = fs.readFileSync(path.join(dir, 'invitation.key'));
+  check(secret.length === 32, 'Invalid invitation key. Restore it from backup.', 500);
+  return crypto
+    .createHmac('sha256', secret)
+    .update(JSON.stringify([i.id, i.uid, i.until]))
+    .digest('hex');
+}
 function init() {
+  const keyFile = path.join(dir, 'invitation.key');
+  if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 });
   if (!fs.existsSync(path.join(dir, 'portal.json'))) {
     if (
       fs.existsSync(path.join(dir, 'config.json')) &&
@@ -144,8 +156,8 @@ function lifetime(s, u) {
 function live(s, d, u) {
   return d.uid === u.id && d.until > Date.now() && d.created + lifetime(s, u) > Date.now();
 }
-function allowed(ip, app) {
-  const s = store();
+function allowed(ip, app, s = store()) {
+  if (s.paused) return false;
   return s.users.some(
     (u) =>
       u.enabled &&
@@ -160,7 +172,11 @@ function removeDevice(s, d) {
   const u = s.users.find((x) => x.id === d.uid);
   if (u?.grant?.device === d.id) delete u.grant;
 }
+function launcher(s, u) {
+  return s.apps.filter((a) => a.enabled && u.apps.includes(a.slug)).sort((a, b) => a.order - b.order);
+}
 function publicInfo(s, key, ip) {
+  if (s.paused) return { brand: s.brand, ready: true, paused: true, account: null };
   const d = s.devices.find((d) => d.digest === key);
   const u = d && s.users.find((u) => u.enabled && live(s, d, u));
   const active = u && u.grant?.ip === ip && u.grant.device === d.id && u.grant.until > Date.now();
@@ -174,9 +190,7 @@ function publicInfo(s, key, ip) {
           policy: u.policy,
           expires: active ? u.grant.until : null,
           rememberUntil: Math.min(d.until, d.created + lifetime(s, u)),
-          apps: active
-            ? s.apps.filter((a) => a.enabled && u.apps.includes(a.slug)).sort((a, b) => a.order - b.order)
-            : [],
+          apps: active ? launcher(s, u) : [],
         }
       : null,
   };
@@ -189,6 +203,7 @@ function adminInfo(s) {
     url: s.url,
     days: s.days,
     daysMax: s.daysMax,
+    paused: !!s.paused,
     username: s.admin.name,
     mfa: !!s.admin.secret,
     users: s.users.map(({ pin, ...u }) => ({ ...u, hasPin: !!pin })),
@@ -314,6 +329,42 @@ function adminAction(s, b, ip, session, key, res) {
   let result = {},
     subject = user?.name || '';
   switch (action) {
+    case 'pause':
+      s.paused = true;
+      break;
+    case 'resume':
+      s.paused = false;
+      break;
+    case 'preview':
+      check(user, 'Unknown user');
+      return {
+        brand: s.brand,
+        ready: true,
+        ip: '192.0.2.10',
+        account: {
+          name: user.name,
+          policy: user.policy,
+          apps: launcher(s, user),
+          expires:
+            now +
+            Math.min((user.hours || effective().settings.authorization_hours) * 3600000, lifetime(s, user)),
+          rememberUntil: now + lifetime(s, user),
+        },
+      };
+    case 'copyInvite': {
+      const i = s.invites.find((x) => x.id === b.id && x.until > now);
+      check(
+        i && s.users.some((u) => u.id === i.uid && u.enabled),
+        'Invitation expired, replaced or already used.',
+        410,
+      );
+      check(i.recoverable, 'Older invitations must be replaced before copying.', 409);
+      const t = invitationToken(i);
+      check(hash(t) === i.digest, 'Invitation key changed. Replace the link.', 409);
+      subject = s.users.find((u) => u.id === i.uid).name;
+      result = { invitation: s.url + '/#invite=' + t };
+      break;
+    }
     case 'settings':
       settings(s, b);
       break;
@@ -431,9 +482,10 @@ function adminAction(s, b, ip, session, key, res) {
     }
     case 'invite': {
       check(user?.enabled, 'Enable this account first');
-      const t = token();
+      const i = { uid: user.id, id: id(), until: now + day, recoverable: true };
+      const t = invitationToken(i);
       s.invites = s.invites.filter((i) => i.uid !== user.id && i.until > now);
-      s.invites.push({ uid: user.id, id: id(), digest: hash(t), until: now + day });
+      s.invites.push({ ...i, digest: hash(t) });
       result = { invitation: s.url + '/#invite=' + t };
       break;
     }
@@ -500,6 +552,7 @@ function publicAction(s, b, ip, key, res) {
     log(s, 'disconnect', ip, u.name);
     return {};
   }
+  check(!s.paused, 'Access temporarily paused by the administrator.', 403);
   if (b.action === 'enroll') {
     throttle('invite:' + ip, 12);
     const invite = s.invites.find((i) => i.digest === hash(text(b.invite, 64)) && i.until > now);

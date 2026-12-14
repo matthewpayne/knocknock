@@ -162,7 +162,10 @@ function modal(title, html) {
     '<div class="error" role="alert"></div>';
   if (!dialog.open) dialog.showModal();
 }
-dialog.addEventListener('close', () => dialog.replaceChildren());
+dialog.addEventListener('close', () => {
+  dialog.classList.remove('preview');
+  dialog.replaceChildren();
+});
 async function api(action, params = {}) {
   const r = await fetch('/portal', {
     method: 'POST',
@@ -173,8 +176,8 @@ async function api(action, params = {}) {
   if (!r.ok) throw Error(data.error || 'Request failed (' + r.status + ')');
   return data;
 }
-function gate(b, html, wide = false) {
-  root.innerHTML =
+function gate(b, html, wide = false, preview = false) {
+  const markup =
     '<main class="gate ' +
     (wide ? 'launch' : '') +
     '"><section>' +
@@ -183,8 +186,27 @@ function gate(b, html, wide = false) {
     '</section><footer>' +
     esc(b.footer) +
     '</footer></main>';
+  if (!preview) {
+    root.innerHTML = markup;
+    return;
+  }
+  dialog.classList.add('preview');
+  modal(
+    'Preview · ' + preview.name,
+    '<p>Sample IP and dates. No access is granted. Links and account controls are disabled.</p><div class="preview-body">' +
+      markup +
+      '</div>',
+  );
+  const body = dialog.querySelector('.preview-body');
+  if (b.background)
+    body.style.background = 'linear-gradient(#10282866,#10282888),url(' + b.background + ') center/cover';
+  body.querySelectorAll('a').forEach((a) => {
+    a.removeAttribute('href');
+    a.setAttribute('aria-disabled', 'true');
+  });
+  body.querySelectorAll('button:not([data-op="layout"]),input').forEach((el) => (el.disabled = true));
 }
-function portal(s) {
+function portal(s, preview = false) {
   const b = s.brand,
     u = s.account;
   const help = b.support
@@ -196,8 +218,12 @@ function portal(s) {
       )
     : '';
   let html = '<p>' + esc(b.message) + '</p>';
-  if (!s.ready) html += '<h2>Setup in progress</h2>';
-  else if (invite) {
+  if (s.paused)
+    html +=
+      '<h1>Access paused</h1><p>Your administrator has temporarily paused access. Check back later.</p>' +
+      btn('Check again', 'refresh');
+  else if (!s.ready) html += '<h2>Setup in progress</h2>';
+  else if (invite && !preview) {
     html +=
       '<h1>Enroll this browser</h1><p>Use the PIN your administrator gave you, or choose one if you were invited to set it. Only enroll a device you trust.</p>' +
       form(
@@ -216,23 +242,30 @@ function portal(s) {
       html +=
         '<h1>Access granted</h1><p>Expires ' +
         esc(when(u.expires)) +
-        '</p>' +
-        grid(
-          ...u.apps.map(
-            (a) =>
-              '<a class="tile" href="' +
-              esc(a.url) +
-              '" ' +
-              (a.newTab ? 'target="_blank" rel="noopener noreferrer"' : '') +
-              '>' +
-              icon(a.name, a.icon) +
-              '<div><strong>' +
-              esc(a.name) +
-              '</strong><small>' +
-              esc(a.description) +
-              '</small></div></a>',
-          ),
-        );
+        '</p><div class="bar launcher-heading"><strong>Applications (' +
+        u.apps.length +
+        ')</strong>' +
+        (u.apps.length ? btn('List view', 'layout') : '') +
+        '</div><div class="launcher">' +
+        (u.apps.length
+          ? grid(
+              ...u.apps.map(
+                (a) =>
+                  '<a class="tile" href="' +
+                  esc(a.url) +
+                  '" ' +
+                  (a.newTab ? 'target="_blank" rel="noopener noreferrer"' : '') +
+                  '>' +
+                  icon(a.name, a.icon) +
+                  '<div><strong>' +
+                  esc(a.name) +
+                  '</strong><small>' +
+                  esc(a.description) +
+                  '</small></div></a>',
+              ),
+            )
+          : '<p>No visible applications assigned.</p>') +
+        '</div>';
     } else
       html +=
         '<h1>Welcome, ' + esc(u.name) + '</h1><p>Authorizing this network replaces your previous IP.</p>';
@@ -255,7 +288,7 @@ function portal(s) {
       btn('Forget this browser', 'forget', '', 'danger') +
       '</div>';
   }
-  gate(b, html, !!u?.expires);
+  gate(b, html, !!u?.expires, preview ? u : false);
 }
 function portalSettings(b, url, days, max) {
   return (
@@ -430,7 +463,8 @@ function panel(d) {
                   u.name + (u.enabled ? '' : ' · disabled'),
                   u.apps.join(', ') + ' · ' + (u.hasPin ? 'PIN set' : 'User chooses PIN') + ' · ' + u.policy,
                   btn('Edit', 'editUser', u.id) +
-                    (u.enabled ? btn('Invite', 'invite', u.id) : '') +
+                    btn('Preview home', 'preview', u.id) +
+                    (u.enabled ? invitationButtons(d, u) : '') +
                     btn('Delete', 'deleteUser', u.id, 'danger'),
                 ),
               )
@@ -439,7 +473,15 @@ function panel(d) {
         section(
           'Outstanding links',
           d.invites
-            .map((x) => row(user(x.uid), 'Expires ' + when(x.until), btn('Cancel link', 'cancel', x.id)))
+            .map((x) =>
+              row(
+                user(x.uid),
+                'Expires ' +
+                  when(x.until) +
+                  (x.recoverable ? '' : ' · Legacy link. Replace it to enable copying.'),
+                btn('Cancel link', 'cancel', x.id),
+              ),
+            )
             .join('') || blank('No pending invitations.'),
         )
       );
@@ -565,14 +607,43 @@ function panel(d) {
       return section('Activity · last 200 events', audit(200));
   }
 }
+function invitationButtons(d, u) {
+  const pending = d.invites.find((x) => x.uid === u.id && x.until > Date.now());
+  if (!pending) return btn('Invite', 'invite', u.id);
+  return (
+    (pending.recoverable ? btn('Copy link', 'copyInvite', pending.id) : '') +
+    btn('Replace link', 'invite', u.id)
+  );
+}
+async function copyLink(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    notice('Invitation link copied');
+  } catch {
+    modal(
+      'Copy invitation link',
+      '<p>Copy the selected link manually. Its expiry is unchanged.</p><textarea readonly rows="4">' +
+        esc(value) +
+        '</textarea>',
+    );
+    dialog.querySelector('textarea').select();
+  }
+}
 function admin(d) {
   root.innerHTML =
     '<header>' +
     brand(d.brand) +
     '<div class="actions"><small>Administration</small>' +
+    (d.paused
+      ? btn('Resume access', 'resume', '', 'primary')
+      : btn('Pause all access', 'pause', '', 'emergency')) +
     btn('Refresh', 'refresh') +
     btn('Sign out', 'logout') +
-    '</div></header><main><nav>' +
+    '</div></header><main>' +
+    (d.paused
+      ? '<div class="paused" role="alert"><strong>All protected access is paused</strong><br>Permanent IPs, user grants and API keys are blocked. Administration remains available.</div>'
+      : '') +
+    '<nav>' +
     tabs.map((t) => btn(t, 'tab', t, t === tab ? 'active' : '')).join('') +
     '</nav><h1>' +
     tab +
@@ -692,6 +763,35 @@ document.addEventListener('click', async (e) => {
             form('key', field('Key name', 'name', '', 'text', 'required') + scopes(), 'Generate key'),
           )
         : modal('Create an application first', btn('Add application', 'editApp'));
+    if (op === 'layout') {
+      const list = button.closest('section').querySelector('.launcher').classList.toggle('list');
+      button.textContent = list ? 'Grid view' : 'List view';
+      return;
+    }
+    if (op === 'preview') return portal(await api('preview', { id }), true);
+    if (op === 'copyInvite') {
+      const result = await api('copyInvite', { id });
+      return await copyLink(result.invitation);
+    }
+    if (op === 'copyNow') {
+      try {
+        await navigator.clipboard.writeText(dialog.querySelector('textarea').value);
+        button.textContent = 'Copied';
+      } catch {
+        dialog.querySelector('textarea').select();
+        button.textContent = 'Link selected · copy manually';
+      }
+      return;
+    }
+    if (op === 'pause' || op === 'resume') {
+      const question =
+        op === 'pause'
+          ? 'Block new requests to every KnockKnock-protected app, including permanent IPs and API renewals? Existing streams may continue. Administration stays available.'
+          : 'Resume access for permanent IPs and all unexpired grants?';
+      if (!confirm(question)) return;
+      await api(op);
+      return await refresh();
+    }
     if (op === 'invite') {
       const u = d.users.find((u) => u.id === id);
       if (d.invites.some((i) => i.uid === id) && !confirm('Replace the outstanding link?')) return;
@@ -704,9 +804,10 @@ document.addEventListener('click', async (e) => {
         invitation;
       modal(
         'Invite ' + u.name,
-        '<p>Single use. Copy now. Do not include a PIN in your message.</p><textarea readonly rows="4">' +
+        '<p>Single use. You can copy this link again under Users. Do not include a PIN in your message.</p><textarea readonly rows="4">' +
           esc(invitation) +
           '</textarea>' +
+          btn('Copy link', 'copyNow') +
           (u.email ? mail(u.email, 'Your invitation to ' + d.brand.title, msg, 'Open email draft') : ''),
       );
       return;

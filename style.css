@@ -351,3 +351,46 @@ summary {
     gap: 10px;
   }
 }
+.emergency {
+  background: #b32336;
+  color: white;
+  border-color: transparent;
+}
+.paused {
+  background: #951e2c;
+  color: white;
+  border-radius: 14px;
+  padding: 16px 20px;
+  margin-bottom: 18px;
+}
+.launcher-heading {
+  margin: 18px 0 12px;
+}
+.launcher.list .grid {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+.launcher.list .tile {
+  padding: 10px 14px;
+}
+.launcher.list .mark {
+  width: 34px;
+  height: 34px;
+}
+dialog.preview {
+  width: min(850px, 96vw);
+}
+.preview-body {
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 16px;
+}
+.preview-body main {
+  padding: 20px 14px;
+}
+.preview-body .tile {
+  cursor: default;
+}
+.preview-body button:disabled {
+  cursor: default;
+}

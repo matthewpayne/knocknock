@@ -101,7 +101,7 @@ function manage(op,name,apps) {
   write('config',{...config,users:[...rest,{name,apps,digest:hash(token)}]});
   console.log(token);
 }
-function engine(clock=Date.now,portalAllowed=()=>false) {
+function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
   initialize(); effective();
   let grants=read('authorizations',[]);
   if(!Array.isArray(grants)) throw Error('Invalid authorizations');
@@ -110,11 +110,14 @@ function engine(clock=Date.now,portalAllowed=()=>false) {
     const now=clock();
     const match=/^\/verify\/([a-zA-Z0-9_-]{1,48})$/.exec(url);
     if(!isIP(ip)) return [403];
+    const state=portalState();
+    // Pause overrides every path, including permanent addresses and automation keys.
+    if(state.paused) return [403];
     const {users,settings,permanent_ips}=effective();
     if(verify) {
       if(!match||method!=='GET') return [403];
       const active=permanentRules(permanent_ips).matches(ip)||users.some(k=>k.apps.includes(match[1])&&grants.some(g=>g.digest===k.digest&&g.ip===ip&&Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
-      return [active||portalAllowed(ip,match[1])?204:403];
+      return [active||portalAllowed(ip,match[1],state)?204:403];
     }
     if(method!=='POST'||url!=='/api/v1/knock') return [404];
     let f=failures.get(ip);
@@ -142,7 +145,7 @@ function client(peer,allowed,xff) {
 function serve() {
   const portal=require('./portal');
   initialize();portal.init();
-  const route=engine(Date.now,portal.allowed);
+  const route=engine(Date.now,portal.allowed,portal.store);
   const proxy=process.env.TRUSTED_PROXY || 'ix-traefik-traefik-1';
   for(const port of [9000,9001,9002]) {
     const admin=port===9002, verify=port===9001;

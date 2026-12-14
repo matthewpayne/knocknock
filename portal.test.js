@@ -13,7 +13,7 @@ const core = require('./app'),
 const lan = '192.168.7.15',
   ip = '198.51.100.2',
   mobile = '203.0.113.18';
-const route = core.engine(Date.now, portal.allowed);
+const route = core.engine(Date.now, portal.allowed, portal.store);
 const bearer = crypto.randomBytes(32).toString('hex');
 core.write('config', {
   ...core.read('config'),
@@ -103,11 +103,28 @@ async function test() {
   assert.equal(data.days, 120);
   const id = data.users[0].id;
   const invitation = (await admin('invite', { id })).invitation;
+  const pending = (await admin('state')).data.invites[0];
+  assert.ok(pending.recoverable);
+  assert.equal(pending.digest, undefined);
+  portal.init();
+  assert.equal((await admin('copyInvite', { id: pending.id })).invitation, invitation);
+  assert.equal((await admin('state')).data.invites[0].until, pending.until);
+  await endpoint('admin', lan, 'other')('copyInvite', { id: pending.id }, 401);
+  await endpoint('admin', lan, 'other')('pause', {}, 401);
+  const before = portal.store();
+  const preview = await admin('preview', { id });
+  assert.deepEqual(
+    preview.account.apps.map((a) => a.slug),
+    ['media'],
+  );
+  assert.equal(verify(lan), 403);
+  assert.deepEqual(portal.store(), before);
   const invite = invitation.split('#invite=')[1];
   await user('enroll', { invite, pin: '12345' }, 400);
   await user('enroll', { invite, pin: '125764' });
   await user('enroll', { invite, pin: '125764' }, 403);
-  assert.equal((await user('state')).account.apps.length, 1);
+  await admin('copyInvite', { id: pending.id }, 410);
+  assert.deepEqual((await user('state')).account.apps, preview.account.apps);
   assert.equal(verify(ip), 204);
   assert.equal(verify(ip, 'other'), 403);
   assert.equal((await roam('state')).account.apps.length, 0);
@@ -118,6 +135,19 @@ async function test() {
   assert.equal(route(false, 'POST', '/api/v1/knock', { authorization: 'Bearer ' + bearer }, ip)[0], 200);
   assert.equal(verify(ip), 204);
   assert.equal(verify(mobile), 204);
+  process.env.PERMANENT_IPS = '192.168.7.0/24';
+  assert.equal(verify(lan), 204);
+  await admin('pause');
+  portal.init();
+  assert.equal((await admin('state')).data.paused, true);
+  assert.equal((await roam('state')).account, null);
+  for (const addr of [ip, mobile, lan]) assert.equal(verify(addr), 403);
+  assert.equal(route(false, 'POST', '/api/v1/knock', { authorization: 'Bearer ' + bearer }, ip)[0], 403);
+  await roam('knock', { pin: '125764' }, 403);
+  await user('enroll', { invite, pin: '125764' }, 403);
+  await admin('resume');
+  for (const addr of [ip, mobile, lan]) assert.equal(verify(addr), 204);
+  delete process.env.PERMANENT_IPS;
   assert.ok(!JSON.stringify(await admin('state')).includes('125764'));
   assert.ok(!JSON.stringify(await user('state')).includes(profile.email));
   await user('settings', settings, 403, { origin: 'https://wrong.example.com' });

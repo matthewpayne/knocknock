@@ -52,3 +52,11 @@ Compare the Docker addresses with Traefik's HTTP Services list. The two portal s
 - Open the user portal in a private window. Check the invitation-required screen. Enroll, confirm launcher links, then verify a reused invitation fails.
 - Check a protected route from a non-allowlisted IP before enrollment (403), after enrollment (application response) and after disconnect (403). Ensure no other keys authorize that address. Verify PowerShell renewal and confirm a browser renewal does not displace that key.
 - Keep an independent recovery path to TrueNAS. If an upgrade fails, revert to the previous image, original labels and pre-upgrade volume snapshot. This project has not undergone a production security audit.
+
+## Operator controls
+
+In Users, Copy link retrieves a pending single-use invitation without changing its lifetime. Replace link invalidates the old one. Pre-upgrade links still work until redeemed or expired but cannot be copied. Keep /data/invitation.key private with your backups. It is used to reproduce new pending tokens. Replacing the key prevents copying outstanding links.
+
+Preview home shows the selected user's enabled applications, branding and icons in grid or list view. Dates and IP are illustrative. It does not enroll a device or change access.
+
+Pause all access persists until an administrator selects Resume access. ForwardAuth rejects subsequent requests including permanent IPs and existing browser or automation grants. Renewals and enrollment are blocked. Current grants keep expiring while paused. Administration remains available. Existing connections and routes that bypass KnockKnock are unaffected. Revoke any compromised keys and devices before resuming.
