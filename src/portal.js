@@ -1,4 +1,69 @@
+// SPDX-License-Identifier: MIT
+/**
+ * @file Knocknock user and administration portal services.
+ * The server chooses the listener role. Project private records into response
+ * models before returning them to a browser. See docs/PORTALS.md and SECURITY.md.
+ */
+
+/**
+ * Private storage shapes. Timestamps use epoch milliseconds unless specified.
+ * @typedef {Object} PortalState
+ * @property {1} version
+ * @property {AdminAccount|null} admin
+ * @property {PortalUser[]} users
+ * @property {Device[]} devices
+ * @property {Application[]} apps
+ * @property {Invitation[]} invites
+ * @property {AuditEntry[]} audit
+ * @property {AccessRequest[]} [requests]
+ * @property {CountryPolicy} [countryPolicy]
+ * @property {boolean} [paused]
+ * @property {number} days - Default remembered device lifetime.
+ * @property {number} daysMax - Device limit per user.
+ * @property {object} brand
+ * @property {{light:ThemePalette, dark:ThemePalette}} [brand.palettes]
+ */
+/** @typedef {{name:string, password:string, secret?:string, last?:number}} AdminAccount */
+/** @typedef {{ip:string, device:string, until:number}} AccessGrant */
+/**
+ * @typedef {Object} PortalUser
+ * @property {string} id
+ * @property {string} name
+ * @property {string} email
+ * @property {boolean} enabled
+ * @property {string[]} apps - Assigned scope IDs.
+ * @property {'pin'|'tap'|'invite'} policy
+ * @property {string} [pin] - Salted verifier.
+ * @property {number} days - Zero inherits the portal default.
+ * @property {number} hours - Zero inherits the grant duration.
+ * @property {AccessGrant} [grant] - At most one current IP per account.
+ */
+/**
+ * @typedef {{id:string, uid:string, digest:string, name:string, created:number,
+ *   until:number, last?:number, ip?:string}} Device
+ */
+/**
+ * @typedef {{id:string, slug:string, name:string, url:string, icon:string,
+ *   description:string, order:number, enabled:boolean, newTab:boolean}} Application
+ */
+/** @typedef {{uid:string, id:string, until:number, digest:string, recoverable?:boolean}} Invitation */
+/**
+ * @typedef {{ref:string, email:string, ip:string, device:string, message:string,
+ *   at:number, until:number, related?:Array<{ip:string,ref:string}>}} AccessRequest
+ */
+/**
+ * @typedef {{mode:'off'|'allow'|'deny', countries:string[], unknown:boolean,
+ *   monitor:boolean, override:boolean}} CountryPolicy
+ */
+/**
+ * @typedef {{soft:string, paper:string, ink:string, mute:string, line:string,
+ *   accent:string, button:string, chrome:string}} ThemePalette
+ */
+/** @typedef {{at:number, event:string, ip:string, who:string}} AuditEntry */
+/** @typedef {{digest:string, expires:number, resetMfa:boolean}} RecoveryRecord */
 'use strict';
+
+// #region Dependencies and process-local state
 const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
@@ -22,6 +87,10 @@ const fluent = new Set(
     .filter((name) => /^[a-z0-9_]+_24_regular\.svg$/.test(name))
     .map((name) => name.replace(/_24_regular\.svg$/, '')),
 );
+// #endregion
+
+// #region Browser assets and response policy
+/** Accept a known catalog identifier or validate an uploaded raster image. */
 function appIcon(value) {
   if (typeof value === 'string' && value.startsWith('fluent:')) {
     check(fluent.has(value.slice(7)), 'Choose an available Fluent icon');
@@ -38,6 +107,7 @@ const files = {
 const sizes = { '/favicon-16x16.png': 16, '/favicon-32x32.png': 32, '/favicon.ico': 32,
   '/apple-touch-icon.png': 180, '/icon-192.png': 192, '/icon-512.png': 512 };
 const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+/** Check required PNG dimensions before replacing all browser icons together. */
 function validateIcons(icons) {
   const result = {};
   for (const size of new Set(Object.values(sizes))) {
@@ -50,6 +120,7 @@ function validateIcons(icons) {
   }
   return result;
 }
+/** Serve branded HTML, metadata and fixed icon paths. Return false for unhandled URLs. */
 function webAsset(url, res, b) {
   const title = b.pageTitle || b.title;
   const palette = b.palettes?.[b.theme === 'dark' ? 'dark' : 'light'];
@@ -82,6 +153,7 @@ function webAsset(url, res, b) {
   header.writeUInt32LE(png.length, 14);
   return send('image/x-icon', Buffer.concat([header, png]));
 }
+/** Copy only supported hex colour fields. Older settings may omit both palettes. */
 function palettes(input) {
   if (input === undefined) return undefined;
   const result = {};
@@ -95,6 +167,11 @@ function palettes(input) {
   }
   return result;
 }
+/**
+ * Apply privacy and browser isolation headers shared by the listeners.
+ * @param {import('node:http').ServerResponse} res
+ * @returns {void}
+ */
 function securityHeaders(res) {
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, nosnippet, noimageindex');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -105,22 +182,30 @@ function securityHeaders(res) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()');
 }
 
+// #endregion
+
+// #region Input validation and secrets
+/** Reject an invalid action with a status and a message suitable for the admin UI. */
 function check(ok, message = 'Request denied', code = 400) {
   if (!ok) throw Object.assign(Error(message), { status: code });
 }
+/** Validate the type and trimmed length of a submitted string. */
 function text(x, max = 80) {
   check(typeof x === 'string' && x.trim().length <= max, 'Check text length');
   return x.trim();
 }
+/** Require an integer within inclusive configuration bounds. */
 function num(x, min, max) {
   check(Number.isInteger(x) && x >= min && x <= max, 'Expected a number from ' + min + ' to ' + max);
   return x;
 }
+/** Require an HTTPS origin without an application path, query or fragment. */
 function origin(s) {
   const u = link(s);
   check(new URL(u).href === new URL(u).origin + '/', 'Use only the HTTPS origin');
   return new URL(u).origin;
 }
+/** Parse an absolute HTTPS URL and reject embedded credentials. */
 function link(s) {
   let u;
   try {
@@ -131,11 +216,13 @@ function link(s) {
   check(u.protocol === 'https:' && !u.username && !u.password, 'Only HTTPS links are supported');
   return u.href;
 }
+/** Allow an empty contact field. Valid address syntax proves no ownership. */
 function mail(s) {
   s = text(s, 254);
   check(!s || /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s), 'Check email address');
   return s;
 }
+/** Bound stored image size and restrict data URLs to supported raster formats. */
 function asset(s) {
   if (!s) return '';
   check(
@@ -146,6 +233,7 @@ function asset(s) {
   );
   return s;
 }
+/** Derive a salted scrypt verifier for a password, PIN or challenge answer. */
 function seal(secret, salt = id()) {
   return (
     salt +
@@ -153,6 +241,7 @@ function seal(secret, salt = id()) {
     crypto.scryptSync(secret, salt, 32, { N: 32768, r: 8, p: 2, maxmem: 67108864 }).toString('hex')
   );
 }
+/** Recompute the verifier with the stored salt and compare equal-length buffers. */
 function same(secret, saved) {
   return (
     typeof secret === 'string' &&
@@ -161,6 +250,7 @@ function same(secret, saved) {
     crypto.timingSafeEqual(Buffer.from(saved), Buffer.from(seal(secret, saved.split(':')[0])))
   );
 }
+/** Count attempts in a fixed window per key. Counters live only in this process. */
 function throttle(key, max = 5, span = 15 * minute) {
   const now = Date.now();
   let x = attempts.get(key);
@@ -172,14 +262,24 @@ function throttle(key, max = 5, span = 15 * minute) {
   }
   check(++x.n <= max, 'Too many attempts. Try later.', 429);
 }
+/** Keep the six digits as text to preserve leading zeros. */
 function pin(x) {
   check(typeof x === 'string' && /^\d{6}$/.test(x), 'Enter six digits');
   return x;
 }
+/** Check the admin password length before deriving a fresh verifier. */
 function password(x) {
   check(typeof x === 'string' && x.length >= 14 && x.length <= 128, 'Use 14–128 characters');
   return seal(x);
 }
+// #endregion
+
+// #region Portal storage and invitations
+/**
+ * Read portal state and normalize legacy default titles in memory.
+ * @returns {PortalState}
+ * @throws {Error} On an unsupported version or missing core collection.
+ */
 function store() {
   const s = read('portal');
   if (!s || s.version !== 1 || !Array.isArray(s.users) || !Array.isArray(s.devices) || !Array.isArray(s.apps))
@@ -189,6 +289,7 @@ function store() {
 }
 // A per-installation secret lets an administrator reconstruct a pending link
 // without storing the bearer token in the portal database or returning it in lists.
+/** Recreate a pending link from immutable invitation fields and the installation key. */
 function invitationToken(i) {
   const secret = fs.readFileSync(path.join(dir, 'invitation.key'));
   check(secret.length === 32, 'Invalid invitation key. Restore it from backup.', 500);
@@ -197,6 +298,11 @@ function invitationToken(i) {
     .update(JSON.stringify([i.id, i.uid, i.until]))
     .digest('hex');
 }
+/**
+ * Provision missing portal state, the invitation key and first-run setup key.
+ * @returns {void}
+ * @throws {Error} On storage failure or invalid portal data.
+ */
 function init() {
   const keyFile = path.join(dir, 'invitation.key');
   if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 });
@@ -234,33 +340,57 @@ function init() {
   }
   if (!store().admin && !fs.existsSync(path.join(dir, 'setup.json'))) write('setup', { key: token() });
 }
+/** Prepend an audit entry and persist the snapshot with the latest 200 entries. */
 function log(s, event, ip, who = '') {
   s.audit.unshift({ at: Date.now(), event, ip, who });
   s.audit.length = Math.min(200, s.audit.length);
   write('portal', s);
 }
+// #endregion
+
+// #region Device grants and browser views
+/** Convert the user override or inherited device lifetime from days to milliseconds. */
 function lifetime(s, u) {
   return (u.days || s.days) * day;
 }
+/** Check ownership and both expiry bounds so a shorter retention policy takes effect. */
 function live(s, d, u) {
   return d.uid === u.id && d.until > Date.now() && d.created + lifetime(s, u) > Date.now();
 }
+/**
+ * Match one user independently of pause and network policy for diagnostics.
+ * @param {PortalState} s
+ * @param {PortalUser} u
+ * @param {string} ip - Trusted client address.
+ * @param {string} app - Application scope.
+ * @returns {boolean} Whether an enabled user has a matching grant and live device.
+ */
 function hasGrant(s, u, ip, app) {
   return u.enabled && u.apps.includes(app) && u.grant?.ip === ip &&
     u.grant.until > Date.now() &&
     s.devices.some(d => d.id === u.grant.device && live(s, d, u));
 }
+/**
+ * Check the browser grant branch of ForwardAuth after network evaluation.
+ * @param {string} ip
+ * @param {string} app
+ * @param {PortalState} [s] - Reuse the request snapshot when available.
+ * @returns {boolean} Whether any portal user authorizes the address and scope.
+ */
 function allowed(ip, app, s = store()) {
   return !s.paused && s.users.some(u => hasGrant(s, u, ip, app));
 }
+/** Remove a browser and revoke the grant only if this device still owns it. */
 function removeDevice(s, d) {
   s.devices = s.devices.filter((x) => x.id !== d.id);
   const u = s.users.find((x) => x.id === d.uid);
   if (u?.grant?.device === d.id) delete u.grant;
 }
+/** Return visible tiles in display order. ForwardAuth checks permissions separately. */
 function launcher(s, u) {
   return s.apps.filter((a) => a.enabled && u.apps.includes(a.slug)).sort((a, b) => a.order - b.order);
 }
+/** Expose the calling browser’s account view and hide tiles until authorized. */
 function publicInfo(s, key, ip) {
   if (s.paused) return { brand: s.brand, ready: true, paused: true, account: null };
   const d = s.devices.find((d) => d.digest === key);
@@ -282,6 +412,7 @@ function publicInfo(s, key, ip) {
       : null,
   };
 }
+/** Build the signed-in view without PIN verifiers, bearer digests or MFA secrets. */
 function adminInfo(s) {
   const c = read('config'),
     current = effective();
@@ -312,18 +443,24 @@ function adminInfo(s) {
     }),
   };
 }
+// #endregion
+
+// #region Admin sessions and settings
+/** Keep public and management sessions separate with host-only cookies. */
 function setCookie(res, admin, value, seconds) {
   res.setHeader(
     'Set-Cookie',
     cookieName(admin) + '=' + value + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=' + seconds,
   );
 }
+/** Issue a 30-minute admin session and retain only its token digest in memory. */
 function authenticate(res) {
   const t = token();
   for (const [k, v] of sessions) if (v.end < Date.now()) sessions.delete(k);
   sessions.set(hash(t), { end: Date.now() + 30 * minute });
   setCookie(res, true, t, 1800);
 }
+/** Build the authenticator configuration used for enrollment and sign-in. */
 function otp(secret) {
   return new OTP.TOTP({
     issuer: 'knocknock',
@@ -334,6 +471,7 @@ function otp(secret) {
     period: 30,
   });
 }
+/** Check an enrolled factor and advance the accepted time step to prevent reuse. */
 function factor(a, code) {
   if (!a.secret) return;
   const now = Date.now(),
@@ -342,6 +480,7 @@ function factor(a, code) {
   check(delta !== null && step > (a.last || 0), 'Invalid or already used authenticator code', 401);
   a.last = step;
 }
+/** Validate a nonempty list of application identifiers. */
 function scopes(b) {
   check(
     Array.isArray(b) && b.length > 0 && b.every((x) => typeof x === 'string' && valid(x)),
@@ -349,6 +488,7 @@ function scopes(b) {
   );
   return [...new Set(b)];
 }
+/** Limit management clients to private IPv4 and unique-local IPv6 ranges. */
 function onLAN(ip) {
   // Defense in depth: an overly broad operator setting must not admit WAN addresses.
   return (
@@ -358,6 +498,7 @@ function onLAN(ip) {
     /^f[cd][\da-f]{2}:/i.test(ip)
   );
 }
+/** Validate portal origin, device limits and branding for setup or settings updates. */
 function settings(s, b) {
   const url = origin(b.url);
   check(
@@ -387,11 +528,21 @@ function settings(s, b) {
     background: asset(a.background),
   };
 }
+// #endregion
+
+// #region Console recovery
 // The console writes a separate record so it cannot overwrite concurrent portal changes.
 // Changing credentials also invalidates outstanding keys, even if cleanup fails.
+/** Bind the recovery key to this credential set, expiry and console-selected MFA flag. */
 function recoveryDigest(admin, value, expires, resetMfa) {
   return hash(JSON.stringify([admin.name, admin.password, admin.secret || '', value, expires, resetMfa]));
 }
+/**
+ * Replace the previous recovery record without changing the administrator account.
+ * @param {boolean} [resetMfa=false] - Clear MFA only on successful redemption.
+ * @returns {string} Single-use key for the trusted console, valid for ten minutes.
+ * @throws {Error} If setup is incomplete or the record cannot be written.
+ */
 function issueRecovery(resetMfa = false) {
   const { admin } = store();
   check(admin?.password, 'Complete initial setup before requesting recovery.');
@@ -400,6 +551,7 @@ function issueRecovery(resetMfa = false) {
   write('admin-recovery', { expires, resetMfa, digest: recoveryDigest(admin, value, expires, resetMfa) });
   return value;
 }
+/** Redeem the key, persist a replacement verifier and invalidate administrator sessions. */
 function recoverAdmin(s, b, ip) {
   throttle('recovery:' + ip, 8);
   const record = read('admin-recovery');
@@ -426,6 +578,14 @@ function recoverAdmin(s, b, ip) {
   catch { console.warn('Unable to remove spent recovery record'); }
   return { username: s.admin.name, resetMfa: record.resetMfa };
 }
+// #endregion
+
+// #region Management actions
+/**
+ * Dispatch management operations after listener and origin checks.
+ * Only setup, sign-in and recovery may proceed without an existing session.
+ * Mutations reaching the final audit call are saved with that entry.
+ */
 function adminAction(s, b, ip, session, key, res) {
   if (b.action === 'recoverAdmin') return recoverAdmin(s, b, ip);
   const now = Date.now(),
@@ -469,6 +629,7 @@ function adminAction(s, b, ip, session, key, res) {
     case 'defaultIcon':
       write('icons', {});
       break;
+    // An edit with no duration keeps the original expiry, including for expired rules.
     case 'block': {
       const entries=[...new Set(text(b.entries,600000).replace(/#[^\n]*/g,'').split(/[\s,]+/).filter(Boolean))];
       const name=text(b.name), scope=text(b.scope,52);
@@ -600,6 +761,7 @@ function adminAction(s, b, ip, session, key, res) {
       authenticate(res);
       break;
     }
+    // Scope IDs also appear in Traefik routes. Renaming a tile must not rename its scope.
     case 'app': {
       const slug = text(b.slug, 48);
       check(valid(slug), 'Use letters, numbers, hyphens or underscores for the scope');
@@ -632,6 +794,7 @@ function adminAction(s, b, ip, session, key, res) {
       s.apps = s.apps.filter((a) => a.id !== b.id);
       break;
     }
+    // PIN or return policy changes require fresh device enrollment.
     case 'user': {
       check(!b.id || user, 'Unknown account');
       const name = text(b.name);
@@ -681,6 +844,7 @@ function adminAction(s, b, ip, session, key, res) {
       removeDevice(s, d);
       break;
     }
+    // Approval creates an invitation. The requester still has to enroll a browser.
     case 'approve':
     case 'invite': {
       if(action==='approve'){
@@ -720,6 +884,7 @@ function adminAction(s, b, ip, session, key, res) {
       subject = b.name;
       break;
     }
+    // Saved values remain distinct from runtime environment overrides.
     case 'access': {
       const c = read('config');
       c.settings = b.settings;
@@ -740,6 +905,10 @@ function adminAction(s, b, ip, session, key, res) {
   log(s, action, ip, subject);
   return result;
 }
+// #endregion
+
+// #region Public enrollment and requests
+/** Process a request, enrollment or device action from the public portal. */
 function publicAction(s, b, ip, key, res) {
   const now = Date.now();
   let d = s.devices.find((x) => x.digest === key);
@@ -821,6 +990,7 @@ function publicAction(s, b, ip, key, res) {
   attempts.delete('pin:' + u.id);
   d.last = now;
   d.ip = ip;
+  // A grant cannot outlive either the device or its current lifetime limit.
   u.grant = {
     ip,
     device: d.id,
@@ -834,10 +1004,22 @@ function publicAction(s, b, ip, key, res) {
   if (t) setCookie(res, false, t, Math.ceil((d.until - now) / 1000));
   return {};
 }
+// #endregion
+
+// #region HTTP dispatch
+/** Serialize an already filtered response as JSON. */
 function reply(res, value) {
   res.setHeader('Content-Type', 'application/json');
   res.end(JSON.stringify(value));
 }
+/**
+ * Handle a portal request and end its response.
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {boolean} admin - Derived from the listening port, never from submitted JSON.
+ * @param {string} ip - Verified client IP, empty on trust failure.
+ * @returns {Promise<void>} Resolves after dispatch or an error response.
+ */
 async function handle(req, res, admin, ip) {
   try {
     res.setHeader('Cache-Control', 'no-store');
@@ -859,6 +1041,7 @@ async function handle(req, res, admin, ip) {
       'Forbidden',
       403,
     );
+    // SECURITY: The management range check and HTTPS origin check must both pass.
     const host = 'https://' + req.headers.host;
     const expected = admin ? process.env.ADMIN_ORIGIN : process.env.PORTAL_ORIGIN || store().url;
     check(
@@ -949,6 +1132,7 @@ async function handle(req, res, admin, ip) {
       check(auth, 'Sign in again', 401);
       return reply(res, await updates.check(b.force === true));
     }
+    // Only authenticated requests or the explicit account bootstrap paths may change admin state.
     const result = adminAction(s, b, ip, auth, key, res);
     if (result.qr) result.qr = await QR.toDataURL(result.qr);
     return reply(res, result);
@@ -966,3 +1150,5 @@ async function handle(req, res, admin, ip) {
   }
 }
 module.exports = { issueRecovery, securityHeaders, init, handle, allowed, hasGrant, store };
+
+// #endregion

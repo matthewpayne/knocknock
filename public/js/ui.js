@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: MIT
+/**
+ * @file Knocknock browser interface shared by both portal hostnames.
+ * Server checks enforce permissions. Previews and hidden controls affect only presentation.
+ * The icon picker shares this page's classic script scope.
+ */
 'use strict';
 const root = document.querySelector('#root'),
   dialog = document.querySelector('dialog');
@@ -6,7 +12,10 @@ let current,
   noticeTimer,
   invite = null;
 
+
+// #region Invitation fragments
 // Navigating to an invitation in an already-open tab changes only the fragment.
+/** Consume the invitation fragment once and remove it from the displayed URL. */
 function readInvitation() {
   const params = new URLSearchParams(location.hash.slice(1));
   if (!params.has('invite')) return;
@@ -17,6 +26,10 @@ function readInvitation() {
 }
 window.addEventListener('hashchange', readInvitation);
 readInvitation();
+// #endregion
+
+// #region Shared HTML controls
+/** Escape text for HTML content and quoted attributes. URLs need separate validation. */
 const esc = (x) =>
   String(x ?? '')
     .replaceAll('&', '&amp;')
@@ -25,6 +38,7 @@ const esc = (x) =>
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 const when = (t) => (t ? new Date(t).toLocaleString() : '—');
+/** Emit a non-submit button for delegated action handling. */
 const btn = (name, op, id = '', cls = '') =>
   '<button type="button" class="' +
   cls +
@@ -36,6 +50,7 @@ const btn = (name, op, id = '', cls = '') =>
   esc(name) +
   '</button>';
 const submit = (t) => '<button class="primary">' + esc(t) + '</button>';
+/** Render a labeled input. Field names and attribute markup come from trusted callers. */
 const field = (label, key, value = '', type = 'text', attrs = '') =>
   '<label>' +
   esc(label) +
@@ -58,6 +73,7 @@ const toggle = (label, key, yes) =>
   '>' +
   esc(label) +
   '</label>';
+/** Build options from trusted keys and already escaped display labels. */
 const select = (label, name, v, options) =>
   '<label>' +
   esc(label) +
@@ -71,6 +87,7 @@ const select = (label, name, v, options) =>
     .join('') +
   '</select></label>';
 const section = (title, content) => '<section><h2>' + esc(title) + '</h2>' + content + '</section>';
+/** Attach an action and optional record ID for the shared submission handler. */
 const form = (op, fields, label, id = '') =>
   '<form data-action="' +
   op +
@@ -82,6 +99,7 @@ const form = (op, fields, label, id = '') =>
   submit(label) +
   '</form>';
 const grid = (...children) => '<div class="grid">' + children.join('') + '</div>';
+/** Escape text while preserving prebuilt controls and leading markup. */
 const row = (label, detail, actions = '', leading = '') =>
   '<div class="row">' +
   leading +
@@ -110,6 +128,7 @@ const code = (required = false) =>
     'text',
     'inputmode="numeric" autocomplete="one-time-code" maxlength="6" ' + (required ? 'required' : ''),
   );
+/** Render a catalog glyph, uploaded image or initial. */
 const icon = (name, img) =>
   /^fluent:[a-z0-9_]+$/.test(img || '')
     ? '<span aria-hidden="true" class="mark fluent"><span style="--glyph:url(/fluent/' +
@@ -119,6 +138,7 @@ const icon = (name, img) =>
       ? '<img class="mark" alt="" src="' + esc(img) + '">'
       : '<span class="mark">' + esc(name[0]?.toUpperCase()) + '</span>';
 const brand = (b) => '<div class="brand">' + icon(b.title, b.logo) + esc(b.title) + '</div>';
+/** Compose a local mail draft. The portal does not send the message. */
 const mail = (email, subject, body, label) =>
   '<a class="button" href="mailto:' +
   esc(email) +
@@ -129,6 +149,9 @@ const mail = (email, subject, body, label) =>
   '">' +
   esc(label) +
   '</a>';
+// #endregion
+
+// #region Theme presets and live previews
 const fallback = { title: 'Knocknock', accent: '#12765b', theme: 'light' };
 const paletteLabels = {
   soft: 'Page and inputs', paper: 'Cards and tiles', ink: 'Main text',
@@ -152,13 +175,16 @@ const presets = {
     dark: ['#1b1614','#2c231f','#fff5e8','#d9c3ae','#594539','#ffb471','#ffa273'],
   },
 };
+/** Map ordered swatches to named palette fields for one mode. */
 function preset(name, mode) {
   return Object.fromEntries(Object.keys(paletteLabels).map((key, i) => [key, presets[name][mode][i] || presets[name][mode][5]]));
 }
+/** Start with the legacy accent and layer saved mode overrides over the defaults. */
 function colours(b, mode) {
   const accent = b.accent || fallback.accent;
   return { ...preset('Default', mode), accent, button: accent, chrome: accent, ...b.palettes?.[mode] };
 }
+/** Convert sRGB to relative luminance for contrast checks. */
 function luminance(hex) {
   const [r, g, b] = hex.slice(1).match(/../g).map(pair => {
     const c = parseInt(pair, 16) / 255;
@@ -166,12 +192,14 @@ function luminance(hex) {
   });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
+/** Apply scoped CSS variables and choose contrasting button and icon text. */
 function paint(el, palette) {
   for (const key of Object.keys(paletteLabels)) el.style.setProperty('--' + key, palette[key]);
   const contrast = hex => luminance(hex) > 0.179 ? '#000000' : '#ffffff';
   el.style.setProperty('--contrast', contrast(palette.accent));
   el.style.setProperty('--button-text', contrast(palette.button));
 }
+/** Render independent preset controls and a preview for one colour mode. */
 function paletteEditor(b, mode) {
   const values = colours(b, mode);
   const label = mode === 'light' ? 'Light' : 'Dark';
@@ -190,9 +218,11 @@ function paletteEditor(b, mode) {
     '</p><span class="button primary">Renew access</span></section></div>' +
     '<small class="contrast-note" role="status"></small></div></div></fieldset>';
 }
+/** Collect one palette from the form without overwriting the other mode. */
 function paletteValues(form, mode) {
   return Object.fromEntries(Object.keys(paletteLabels).map(k => [k, form.elements[mode + '_' + k].value]));
 }
+/** Refresh the draft preview and flag low text contrast before saving. */
 function previewPalette(fieldset) {
   const f = fieldset.form;
   const values = paletteValues(f, fieldset.dataset.mode);
@@ -228,6 +258,7 @@ browserTheme?.addEventListener?.('change', () => {
   const b = current?.data?.brand || current?.brand;
   if (b?.theme === 'auto') style(b);
 });
+/** Apply the selected palette. Only the public page uses the background image. */
 function style(b) {
   const e = document.documentElement;
   document.title = b.pageTitle || b.title;
@@ -242,12 +273,17 @@ function style(b) {
       ? 'linear-gradient(#10282866,#10282888),url(' + b.background + ') center/cover fixed'
       : '';
 }
+// #endregion
+
+// #region Dialogs and requests
+/** Replace the current transient message and restart its dismissal timer. */
 function notice(msg) {
   const n = document.querySelector('#notice');
   n.textContent = msg;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => (n.textContent = ''), 4500);
 }
+/** Reuse the dialog with an escaped title and trusted body markup. */
 function modal(title, html) {
   dialog.innerHTML =
     '<div class="bar"><h2>' +
@@ -263,6 +299,12 @@ dialog.addEventListener('close', () => {
   dialog.classList.remove('preview');
   dialog.replaceChildren();
 });
+/**
+ * Submit an action to this origin and surface server errors to the caller.
+ * @param {string} action
+ * @param {object} [params] - Action-specific fields.
+ * @returns {Promise<object>} Parsed server response.
+ */
 async function api(action, params = {}) {
   const r = await fetch('/portal', {
     method: 'POST',
@@ -273,6 +315,10 @@ async function api(action, params = {}) {
   if (!r.ok) throw Error(data.error || 'Request failed (' + r.status + ')');
   return data;
 }
+// #endregion
+
+// #region Public portal and enrollment
+/** Mount the portal shell or an inert sample inside the administrator preview. */
 function gate(b, html, wide = false, preview = false) {
   const markup =
     '<main class="gate ' +
@@ -304,6 +350,7 @@ function gate(b, html, wide = false, preview = false) {
   });
   body.querySelectorAll('button:not([data-op="layout"]),input').forEach((el) => (el.disabled = true));
 }
+/** Choose the view from setup, pause, invitation, device and grant state. */
 function portal(s, preview = false) {
   const b = s.brand,
     u = s.account;
@@ -391,6 +438,7 @@ function portal(s, preview = false) {
       field('Message (optional)','message','','text','maxlength="240"')+field(s.prompt,'answer','','text','required'),'Send request')+'</details>';
   gate(b, html, !!u?.expires, preview ? u : false);
 }
+/** Render fields shared by the setup wizard and the administrator settings. */
 function portalSettings(b, url, days, max) {
   return (
     field(
@@ -409,6 +457,10 @@ function portalSettings(b, url, days, max) {
     )
   );
 }
+// #endregion
+
+// #region Administrator setup and editors
+/** Show first-run setup or administrator sign-in with recovery. */
 function adminGate(s) {
   if (s.setup) {
     gate(
@@ -451,6 +503,7 @@ const blank = (t) => '<p>' + esc(t) + '</p>';
 const assetField = (label, key, src) =>
   field(label, key, '', 'file', 'accept="image/png,image/jpeg,image/webp"') +
   (src ? toggle('Remove existing image', 'clear' + key, false) : '');
+/** Build permission checkboxes from the latest application catalog. */
 function scopes(selected = []) {
   return (
     '<fieldset><legend>Application permissions</legend>' +
@@ -469,6 +522,7 @@ function scopes(selected = []) {
     '</fieldset>'
   );
 }
+/** Edit account permissions and optional PIN changes without displaying stored verifiers. */
 function userForm(u = {}) {
   if (!current.data.apps.length)
     return modal('Create an application first', btn('Add application', 'editApp'));
@@ -498,6 +552,7 @@ function userForm(u = {}) {
     ),
   );
 }
+/** Edit launcher metadata while retaining the existing scope ID. */
 function appForm(a = {}) {
   modal(
     a.id ? 'Edit application' : 'Add application',
@@ -523,6 +578,10 @@ function appForm(a = {}) {
   );
   startPicker(dialog.querySelector('form'), a);
 }
+// #endregion
+
+// #region Build and network tools
+/** Show image metadata and a placeholder for the registry comparison. */
 function buildPanel(build) {
   if (!build) return '';
   const ref = build.revision?.slice(0, 8) || 'Local build';
@@ -541,6 +600,7 @@ function buildPanel(build) {
       '</div><div id="update-status" role="status" aria-live="polite">Checking for updates…</div>',
   );
 }
+/** Update the overview if it is still mounted when the registry lookup completes. */
 async function updateStatus(force = false) {
   const area = document.querySelector('#update-status');
   if (!area) return;
@@ -575,12 +635,14 @@ async function updateStatus(force = false) {
     button.disabled = false;
   }
 }
+/** Show the switch state. Checked means enforcement, the inverse of monitor. */
 function enforcement(on, name, id = '') {
   return '<label class="enforcement"><input type="checkbox" role="switch" name="enforced" ' +
     'aria-label="Enforce ' + esc(name) + '" ' + (on ? 'checked ' : '') +
     (id ? 'data-rule="' + esc(id) + '"' : '') +
     '><span class="on">Enforced</span><span class="off">Monitoring</span></label>';
 }
+/** Show scope, lifetime, allow precedence and enforcement for one rule. */
 function networkRow(r) {
   const expired = r.until && r.until <= Date.now();
   const scope = !r.scope ? 'All public routes' : r.scope === 'public' ? 'Portal and API' : 'App · ' + r.scope.slice(4);
@@ -593,6 +655,7 @@ function networkRow(r) {
     (expired ? '<strong>Expired</strong>' : enforcement(!r.monitor, r.name, r.id)) +
     btn('Edit', 'editBlock', r.id) + btn('Remove', 'removeBlock', r.id, 'danger'));
 }
+/** Edit an address or list. An empty duration preserves the original expiry. */
 function blockEditor(d, op, id) {
   const rule = op === 'editBlock' ? d.blocks.find(r => r.id === id) : null;
   const bulk = op === 'importBlock';
@@ -614,6 +677,7 @@ function blockEditor(d, op, id) {
       enforcement(rule ? !rule.monitor : !bulk, 'deny rule'), 'Save rule', rule?.id || ''));
 }
 let settingsPage = 'Appearance';
+/** Offer the scope catalog, all scopes or a manually entered ID. */
 function diagnosticForm(d) {
   const options = (d.diagnosticApps || d.apps).map(a =>
     '<option value="' + esc(a.slug) + '">' + esc(a.name === a.slug ? a.slug : a.name + ' · ' + a.slug) + '</option>').join('');
@@ -623,6 +687,7 @@ function diagnosticForm(d) {
       '<option value="?">Other application ID…</option></select></label>') +
       '<div hidden>' + field('Application ID', 'customApp', '', 'text', 'maxlength="48"') + '</div>', 'Run diagnostics'));
 }
+/** Group decisions by outcome and show grant sources without implying identity. */
 function diagnosticResults(ip, result) {
   const apps = result.results || [result];
   const allowed = apps.filter(a => a.allowed);
@@ -645,6 +710,10 @@ function diagnosticResults(ip, result) {
       blank('Names show active grants for this IP. A shared IP cannot identify the person making a request.') :
       blank('No configured applications. Add one in Apps or enter an application ID.')));
 }
+// #endregion
+
+// #region Administration panels
+/** Render the selected tab and keep the settings subpages mounted together. */
 function panel(d) {
   const user = (uid) => d.users.find((x) => x.id === uid)?.name || 'Unknown';
   const active = d.users.filter(
@@ -879,6 +948,7 @@ function panel(d) {
       return section('Activity · last 200 events', audit(200));
   }
 }
+/** Offer copying only when the existing link is recoverable. */
 function invitationButtons(d, u) {
   const pending = d.invites.find((x) => x.uid === u.id && x.until > Date.now());
   if (!pending) return btn('Invite', 'invite', u.id);
@@ -887,6 +957,7 @@ function invitationButtons(d, u) {
     btn('Replace link', 'invite', u.id)
   );
 }
+/** Fall back to selectable text if clipboard access is unavailable. */
 async function copyLink(value) {
   try {
     await navigator.clipboard.writeText(value);
@@ -901,6 +972,7 @@ async function copyLink(value) {
     dialog.querySelector('textarea').select();
   }
 }
+/** Render navigation, pause state and the selected management view. */
 function admin(d) {
   root.innerHTML =
     '<header>' +
@@ -925,6 +997,10 @@ function admin(d) {
   root.querySelectorAll('.palette').forEach(previewPalette);
   if (tab === 'Overview' && d.build) void updateStatus();
 }
+// #endregion
+
+// #region Refresh and file handling
+/** Fetch a fresh response model and render the appropriate portal and session state. */
 async function refresh() {
   current = await api('state');
   const b = current.data?.brand || current.brand || { ...fallback, pageTitle: current.pageTitle };
@@ -947,11 +1023,13 @@ document.addEventListener('visibilitychange', async () => {
     // Keep the last good palette if the browser is offline.
   }
 });
+/** Show failures near the submitting form when possible. */
 function problem(e, form) {
   const el = form?.querySelector('.error') || dialog.querySelector('.error');
   if (el && el.isConnected) el.textContent = e.message;
   else notice(e.message);
 }
+/** Fit artwork into square canvases and save all PNG sizes together. */
 async function saveIcon(file) {
   const image = await createImageBitmap(file);
   try {
@@ -968,6 +1046,7 @@ async function saveIcon(file) {
     return location.reload();
   } finally { image.close(); }
 }
+/** Keep the saved asset unless a replacement or explicit removal was requested. */
 async function imageData(fd, k, previous = '') {
   const file = fd.get(k);
   if (!file?.size) return fd.has('clear' + k) ? '' : previous;
@@ -979,6 +1058,9 @@ async function imageData(fd, k, previous = '') {
     r.readAsDataURL(file);
   });
 }
+// #endregion
+
+// #region Delegated form and button events
 document.addEventListener('change', async (event) => {
   const control = event.target;
   if (control.form?.dataset.action === 'diagnose' && control.name === 'app') {
@@ -1003,6 +1085,7 @@ document.addEventListener('change', async (event) => {
     control.disabled = false;
   }
 });
+// Handle file uploads separately from ordinary JSON actions.
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target,
@@ -1108,6 +1191,7 @@ document.addEventListener('submit', async (e) => {
     button.disabled = false;
   }
 });
+// Resolve the button even if the click landed on a child icon.
 document.addEventListener('click', async (e) => {
   const button = e.target.closest('button[data-op]');
   if (!button) return;
@@ -1235,3 +1319,5 @@ setInterval(() => {
   if (current?.account?.expires && current.account.expires <= Date.now())
     refresh().catch(() => location.reload());
 }, 15000);
+
+// #endregion

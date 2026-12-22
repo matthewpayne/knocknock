@@ -1,5 +1,13 @@
+// SPDX-License-Identifier: MIT
+/**
+ * @file Knocknock icon selection and local raster editing.
+ * The application editor owns the draft until the administrator submits it.
+ */
 'use strict';
 let catalog;
+
+// #region Icon controls and search
+/** Build the picker controls for the application editor. */
 function iconPicker() {
   return (
     '<fieldset class="icon-picker"><legend>Application icon</legend>' +
@@ -24,9 +32,11 @@ function iconPicker() {
     '<small>Microsoft Fluent System Icons · <a href="/fluent-license.txt" target="_blank" rel="noopener">MIT license</a></small></details></fieldset>'
   );
 }
+/** Turn catalog identifiers into readable labels. */
 function iconTitle(key) {
   return key.replaceAll('_', ' ');
 }
+/** Synchronize the draft image, selection state and available tools. */
 function paintIcon(f) {
   const value = f.picked || '',
     name = f.elements.namedItem('name').value || 'A';
@@ -41,6 +51,7 @@ function paintIcon(f) {
   for (const el of f.querySelectorAll('[data-op="pickIcon"]'))
     el.setAttribute('aria-pressed', String(value === 'fluent:' + el.dataset.id));
 }
+/** Filter the local catalog and render one page of glyphs. */
 function showIcons(f, page = 0) {
   if (!catalog) return;
   const q = f
@@ -108,6 +119,10 @@ function showIcons(f, page = 0) {
     (start + size < matches.length ? btn('Next', 'nextIcons') : '');
   paintIcon(f);
 }
+// #endregion
+
+// #region Editor interactions
+/** Bind search, paging, file selection and undo to this editor instance. */
 function startPicker(f, a) {
   f.picked = a.icon || '';
   paintIcon(f);
@@ -172,7 +187,19 @@ function startPicker(f, a) {
   });
 }
 
+// #endregion
+
+// #region Transparency and cropping
 // Only remove near-white pixels connected to an edge. Interior white artwork is retained.
+/**
+ * Find the visible rectangle and optionally remove edge-connected white pixels in place.
+ * @param {Uint8ClampedArray} data - Canvas RGBA pixels in row-major order.
+ * @param {number} w - Canvas width.
+ * @param {number} h - Canvas height.
+ * @param {boolean} removeWhite
+ * @returns {{left:number,top:number,width:number,height:number}}
+ * @throws {Error} When no visible pixels would remain.
+ */
 function cropBounds(data, w, h, removeWhite) {
   if (removeWhite) {
     const seen = new Uint8Array(w * h),
@@ -218,6 +245,7 @@ function cropBounds(data, w, h, removeWhite) {
   if (right === -1) throw Error('That would remove the entire icon. Original kept.');
   return { left, top, width: right - left + 1, height: bottom - top + 1 };
 }
+/** Decode the current draft, crop it locally and retain the original for undo. */
 async function editImage(f, removeWhite) {
   const source = f.picked,
     img = new Image();
@@ -245,3 +273,5 @@ async function editImage(f, removeWhite) {
   f.querySelector('.error').textContent = '';
   paintIcon(f);
 }
+
+// #endregion

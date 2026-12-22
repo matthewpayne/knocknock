@@ -1,15 +1,54 @@
+// SPDX-License-Identifier: MIT
+/**
+ * @file Knocknock HTTP listeners, CLI and IP authorization engine.
+ * Ports 9000, 9001 and 9002 share storage. The listener determines which
+ * operations are reachable. See docs/ARCHITECTURE.md.
+ */
+
+/**
+ * @typedef {Object} Config
+ * @property {1} version
+ * @property {{authorization_hours:number,max_failed_attempts:number,lockout_minutes:number}} settings
+ * @property {string[]} permanent_ips
+ * @property {Array<{name:string, digest:string, apps:string[]}>} users - Automation keys.
+ */
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
 const {randomBytes, createHash} = require('node:crypto');
 const {isIP, BlockList} = require('node:net');
 const dns = require('node:dns').promises;
 const dir = process.env.DATA_DIR || '/data';
+/**
+ * Index random bearer values by digest. Human-entered secrets use seal() in portal.js.
+ * @param {string} s
+ * @returns {string} SHA-256 hex.
+ */
 const hash = s => createHash('sha256').update(s).digest('hex');
+/**
+ * Check the shared format for key names and application scope IDs.
+ * @param {string} s
+ * @returns {boolean}
+ */
 const valid = s => /^[a-zA-Z0-9_-]{1,48}$/.test(s || '');
+
+// #region Private JSON storage
+/**
+ * Load a private JSON document. Only an absent file permits a fallback.
+ * @param {string} file - Internal basename without extension.
+ * @param {*} [fallback]
+ * @returns {*} Parsed data or fallback.
+ * @throws {Error} On invalid JSON or another read error.
+ */
 function read(file, fallback) {
   try { return JSON.parse(fs.readFileSync(path.join(dir,file+'.json'),'utf8')); }
   catch(e) { if(e.code==='ENOENT') return fallback; throw e; }
 }
+/**
+ * Flush a sibling file before replacing the destination. Concurrent writes do not merge.
+ * @param {string} file - Internal basename without extension.
+ * @param {*} data - Serializable snapshot.
+ * @returns {void}
+ */
 function write(file,data) {
   const dest = path.join(dir,file+'.json'), tmp=dest+'.'+randomBytes(8).toString('hex');
   fs.writeFileSync(tmp, JSON.stringify(data,null,2)+'\n',{mode:0o600,flag:'wx',flush:true});
@@ -17,8 +56,17 @@ function write(file,data) {
 }
 const defaults = {authorization_hours:24, max_failed_attempts:6, lockout_minutes:15};
 const ranges = {authorization_hours:720, max_failed_attempts:100, lockout_minutes:1440};
+// #endregion
+
+// #region Address rules and configuration
 // Separate address families so IPv4-mapped IPv6 cannot match an IPv4 rule.
 let cachedRules;
+/**
+ * Compile a membership test and reuse the most recent set of entries.
+ * @param {string[]} entries - IPv4 and IPv6 literals or CIDRs.
+ * @returns {{key:string, matches:(ip:string)=>boolean}}
+ * @throws {Error} On an invalid entry.
+ */
 function permanentRules(entries) {
   const key=JSON.stringify(entries);
   if(cachedRules && cachedRules.key===key) return cachedRules;
@@ -41,6 +89,12 @@ function permanentRules(entries) {
   }};
   return cachedRules;
 }
+/**
+ * Check the version, automation keys, address rules and numeric bounds.
+ * @param {object} config
+ * @returns {Config} The validated input.
+ * @throws {Error} On an unsupported or invalid configuration.
+ */
 function validate(config) {
   if(config?.version!==1 || !Array.isArray(config.users) ||
     !config.users.every(k=>typeof k?.name==='string' && valid(k.name) && /^[a-f0-9]{64}$/.test(k.digest) &&
@@ -56,6 +110,11 @@ function validate(config) {
   }
   return config;
 }
+/**
+ * Create missing storage and back up a legacy key array before migration.
+ * @returns {void}
+ * @throws {Error} If the existing data or directory is unusable.
+ */
 function initialize() {
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const old=read('config',undefined);
@@ -72,6 +131,10 @@ function initialize() {
   if(!fs.existsSync(path.join(dir,'authorizations.json'))) write('authorizations',[]);
   fs.accessSync(dir,fs.constants.W_OK);
 }
+/**
+ * Apply environment overrides to a fresh copy, then validate the result.
+ * @returns {Config} Runtime values without changing saved settings.
+ */
 function effective() {
   const c=validate(read('config'));
   for(const key of Object.keys(defaults)) {
@@ -82,6 +145,16 @@ function effective() {
     c.permanent_ips=process.env.PERMANENT_IPS.split(',').map(s=>s.trim()).filter(Boolean);
   return validate(c);
 }
+// #endregion
+
+// #region Automation key commands
+/**
+ * List, issue or revoke automation keys. Only issuance prints a new bearer secret.
+ * @param {string} op - CLI operation.
+ * @param {string} name - Key name, unused for list.
+ * @param {string[]} apps - Scopes for issuance.
+ * @returns {void}
+ */
 function manage(op,name,apps) {
   const config=validate(read('config'));
   const list=config.users;
@@ -101,6 +174,17 @@ function manage(op,name,apps) {
   write('config',{...config,users:[...rest,{name,apps,digest:hash(token)}]});
   console.log(token);
 }
+// #endregion
+
+// #region Renewal and ForwardAuth
+/**
+ * Build a request router with process-local API grants and failure counters.
+ * @param {() => number} [clock] - Epoch milliseconds, injectable for tests.
+ * @param {Function} [portalAllowed] - Checks a browser grant for the IP and scope.
+ * @param {Function} [portalState] - Reads the current portal snapshot.
+ * @returns {Function} Accepts listener flag, method, URL, headers and IP.
+ *   Returns an array containing the HTTP status and optional response body.
+ */
 function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
   initialize(); effective();
   let grants=read('authorizations',[]);
@@ -116,6 +200,7 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
     const {users,settings,permanent_ips}=effective();
     const scope=verify&&match?'app:'+match[1]:'public';
     if(require('./network').decide(ip,scope,state,now).blocked)return [403];
+    // Check the current key list so revoking a key also disables an unexpired grant.
     if(verify) {
       if(!match||method!=='GET') return [403];
       const active=permanentRules(permanent_ips).matches(ip)||users.some(k=>k.apps.includes(match[1])&&grants.some(g=>g.digest===k.digest&&g.ip===ip&&Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
@@ -132,6 +217,7 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
       f.count++; failures.set(ip,f); return [401];
     }
     const until=now+settings.authorization_hours*3600000;
+    // A renewal moves one key to a new IP. Other keys retain independent grants.
     const next=grants.filter(g=>g.digest!==k.digest&&g.until>now);
     next.push({digest:k.digest,ip,until});
     write('authorizations',next); grants=next;
@@ -139,11 +225,23 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
     return [200,{expires:new Date(until).toISOString(),applications:k.apps}];
   };
 }
+// #endregion
+
+// #region Trusted proxy and HTTP listeners
+/**
+ * Accept the final forwarded address only from a trusted direct Traefik peer.
+ * @param {string} peer - Observed TCP peer.
+ * @param {string[]} allowed - Addresses resolved for the proxy.
+ * @param {string} xff - X-Forwarded-For value.
+ * @returns {string} Valid client IP or an empty string on failure.
+ */
 function client(peer,allowed,xff) {
+  // SECURITY: Ignore the entire forwarded chain when the socket peer is untrusted.
   if(!allowed.includes(peer)||typeof xff!=='string') return '';
   const ip=xff.split(',').at(-1).trim();
   return isIP(ip)?ip:'';
 }
+/** Start all three listeners and the optional GeoIP refresh schedule. */
 function serve() {
   const portal=require('./portal');
   initialize();portal.init();require('./geo').start();
@@ -156,6 +254,7 @@ function serve() {
       res.setHeader('Cache-Control','no-store');
       res.setHeader('Content-Type','application/json');
       try {
+        // The loopback health check probes storage without relying on proxy DNS.
         if(req.socket.remoteAddress==='127.0.0.1' && req.url==='/health' && req.method==='GET') {
           effective();portal.store();
           if(!Array.isArray(read('authorizations'))) throw Error('Invalid storage');
@@ -174,6 +273,9 @@ function serve() {
     server.listen(port,'0.0.0.0');
   }
 }
+// #endregion
+
+// #region Exports and CLI dispatch
 module.exports={engine,hash,write,client,read,initialize,effective,manage,dir,valid,permanentRules,validate};
 if(require.main===module) {
   const [op,name,...apps]=process.argv.slice(2);
@@ -197,3 +299,5 @@ if(require.main===module) {
       .then(results=>process.exit(results.every(r=>r.status===204)?0:1)).catch(()=>process.exit(1));
   } else { initialize(); manage(op,name,apps); }
 }
+
+// #endregion

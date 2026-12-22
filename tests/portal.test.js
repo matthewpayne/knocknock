@@ -1,9 +1,17 @@
+// SPDX-License-Identifier: MIT
+/**
+ * @file Knocknock portal integration scenarios on a loopback HTTP server.
+ * The harness simulates the trusted listener role and client IP. Production selects
+ * the listener by port and validates the proxy peer before calling the portal.
+ */
 'use strict';
 const assert = require('node:assert/strict'),
   fs = require('node:fs'),
   http = require('node:http');
 const crypto = require('node:crypto'),
   OTP = require('otpauth');
+
+// #region Isolated storage and HTTP clients
 const dir = (process.env.DATA_DIR = fs.mkdtempSync('portal-test-'));
 process.env.ADMIN_CIDRS = '192.168.7.0/24';
 process.env.ADMIN_ORIGIN = 'https://private.example.com:8442';
@@ -28,6 +36,7 @@ const server = http.createServer((req, res) => {
 });
 let url;
 const cookies = {};
+/** Create a simulated browser with a selected listener, IP and isolated cookie slot. */
 function endpoint(mode, peer, which = mode) {
   const origin = mode === 'admin' ? process.env.ADMIN_ORIGIN : publicOrigin;
   return async function (action, params = {}, status = 200, override = {}) {
@@ -59,7 +68,12 @@ function endpoint(mode, peer, which = mode) {
 const admin = endpoint('admin', lan),
   user = endpoint('public', ip),
   roam = endpoint('public', mobile);
+// #endregion
+
+// #region Portal scenarios
+/** Run a single installation through setup, policy changes, enrollment and recovery. */
 async function test() {
+  // Reject public management clients and cross-origin requests before setup.
   await endpoint('admin', ip)('state', {}, 403);
   await admin('state', {}, 403, { origin: publicOrigin });
   assert.equal((await admin('state')).setup, true);
@@ -97,6 +111,7 @@ async function test() {
   assert.equal(customBrand.title, 'Demo');
   assert.equal((await admin('state')).data.brand.pageTitle, 'KnockKnock');
   await admin('settings', { ...settings, brand: { ...settings.brand, pageTitle: 'x'.repeat(101) } }, 400);
+  // Verify the initial HTML, palettes and browser assets before changing access rules.
   const get = path => fetch(url + path, { headers: { peer: ip, 'x-forwarded-proto': 'https' } });
   const palette = {soft:'#000000',paper:'#212121',ink:'#ffffff',mute:'#eeeeee',line:'#444444',
     accent:'#abcdef',button:'#111111',chrome:'#112233'};
@@ -194,6 +209,7 @@ async function test() {
   } finally {
     updates.check = original;
   }
+  // An unfamiliar address may request review. Even approval alone grants no access.
   const id = data.users[0].id;
   await admin('requestGate',{enabled:true,prompt:'Shared word?',answer:'Blue'});
   assert.equal((await user('state')).prompt,'Shared word?');
@@ -212,6 +228,7 @@ async function test() {
   assert.equal((await admin('state')).data.requests.length,0);
   await admin('approve',{id,ref,verified:true},400);
   assert.equal(verify(ip),403);
+  // Compare policy diagnostics with ForwardAuth for both address families.
   const block={name:'Test',scope:'',entries:'198.51.100.0/24\n# mobile\n2001:db8::/32'};
   await admin('block',{...block,entries:'bad'},400);
   await admin('block',block);
@@ -247,6 +264,7 @@ async function test() {
   assert.equal(verify(ip),204);
   await admin('removeBlock',{id:await getBlock()});
   core.write('config',oldConfig);
+  // A failed country import must leave the previous lookup table usable.
   await admin('countryPolicy',{mode:'allow',countries:'CA'},400);
   // Synthetic Country CSV ZIP with 198.51.100.0/24 (CA) and 2001:db8::/32 (US).
   const archive=Buffer.from('UEsDBBQAAAAIAOFFll0FbncaWAAAAIMAAAAmAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUxvY2F0aW9ucy1lbi5jc3ZLT83PS8xNjc9M0cnJT07MSY1Pzk9J1UnOzyvJzEvNK0HnghQDuaV5JUWV8ZnF+TB5iABIlstQJzVPx89RxzE3tSgzOVHH2VHHOTEvMSWRywhNJjQYiBwBUEsDBBQAAAAIAOFFll0HTeCkPgAAAEQAAAAlAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUJsb2Nrcy1JUHY0LmNzdstLLSnPL8rWSU/Nz0vMTY3PTNEpSk3PLC5JLUpNiU/OL80rKaqMR8hyGVpa6Jka6hkaGOgZ6BuZ6BjqGAIAUEsDBBQAAAAIAOFFll26IpnBOgAAAEIAAAAlAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUJsb2Nrcy1JUHY2LmNzdstLLSnPL8rWSU/Nz0vMTY3PTNEpSk3PLC5JLUpNiU/OL80rKaqMR8hyGRkYGFqlJFlYWekbG+kAIQBQSwECFAAUAAAACADhRZZdBW53GlgAAACDAAAAJgAAAAAAAAAAAAAAgAEAAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUxvY2F0aW9ucy1lbi5jc3ZQSwECFAAUAAAACADhRZZdB03gpD4AAABEAAAAJQAAAAAAAAAAAAAAgAGcAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUJsb2Nrcy1JUHY0LmNzdlBLAQIUABQAAAAIAOFFll26IpnBOgAAAEIAAAAlAAAAAAAAAAAAAACAAR0BAAB0ZXN0L0dlb0xpdGUyLUNvdW50cnktQmxvY2tzLUlQdjYuY3N2UEsFBgAAAAADAAMA+gAAAJoBAAAAAA==','base64');
@@ -303,6 +321,7 @@ async function test() {
   assert.deepEqual((await user('state')).account.apps, preview.account.apps);
   assert.equal(verify(ip), 204);
   assert.equal(verify(ip, 'other'), 403);
+  // The all-app report should distinguish grants from the final policy decision.
   const any = address => admin('diagnose', {ip:address,app:'*'});
   await endpoint('admin',lan,'signed-out')('diagnose',{ip,app:'*'},401);
   await admin('app',{slug:'other',name:'Other',url:'https://other.example.com',enabled:true,
@@ -330,6 +349,7 @@ async function test() {
   assert.ok((await any(lan)).results.every(a=>a.allowed && a.permanent && !a.users.length));
   assert.equal(verify(lan), 204);
   await admin('pause');
+  // Pause applies even to permanent allows and independent automation grants.
   assert.ok((await any(lan)).results.every(a=>!a.allowed));
   portal.init();
   assert.equal((await admin('state')).data.paused, true);
@@ -376,6 +396,11 @@ async function test() {
   await recoveryTests(password, otp);
   console.log('Portal checks passed');
 }
+// #endregion
+
+// #region Administrator recovery
+// Use a real child process so the test catches differences in CLI storage paths.
+/** Run the real CLI against the temporary volume and check both recovery paths. */
 async function recoveryTests(original, otp) {
   const issue = (...args) => require('node:child_process').execFileSync(
     process.execPath, [require.resolve('../src/app'), 'reset-admin', ...args],
@@ -435,6 +460,9 @@ async function recoveryTests(original, otp) {
   assert.deepEqual(portal.store().users,before.users);
   assert.deepEqual(portal.store().apps,before.apps);
 }
+// #endregion
+
+// #region Test lifecycle
 server.listen(0, '127.0.0.1', async () => {
   url = 'http://127.0.0.1:' + server.address().port;
   try {
@@ -447,3 +475,5 @@ server.listen(0, '127.0.0.1', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// #endregion

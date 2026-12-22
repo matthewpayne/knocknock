@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: MIT
+/** @file Knocknock release and registry checks with a fake transport and clock. */
 'use strict';
 const assert = require('node:assert/strict');
 const { version } = require('../scripts/release');
 const { compare, latest, checker } = require('../src/updates');
+// No registry credentials or outbound requests are required.
+/** Exercise comparison, registry metadata parsing, request sharing and cache expiry. */
 async function tests() {
   const local = { repository: 'example/knocknock', version: '2.1.9', revision: 'a'.repeat(40) };
   const remote = { version: '2.1.10', revision: 'b'.repeat(40) };
@@ -14,6 +18,7 @@ async function tests() {
   assert.equal(compare(remote, local), 'ahead');
   assert.equal(compare(local, { ...local, revision: remote.revision }), 'different');
   assert.equal(compare(local, {}), 'unknown');
+  // The stub checks that the registry client refuses redirects.
   let requests = 0;
   const mock = async (url, init) => {
     assert.equal(init.redirect, 'error');
@@ -49,6 +54,7 @@ async function tests() {
   assert.equal(requests, 2);
   await check(true);
   assert.equal(requests, 4);
+  // Advance through the ordinary six-hour cache lifetime.
   now += 21600000;
   await check();
   assert.equal(requests, 6);

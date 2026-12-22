@@ -100,6 +100,8 @@ The head build publishes the full commit SHA, exact version, moving minor, major
 
 ## Development
 
+Start with [Contributing](CONTRIBUTING.md) and the [architecture map](docs/ARCHITECTURE.md). The [development guide](docs/DEVELOPMENT.md) covers isolated testing, and the [coding standards](docs/CODING-STANDARDS.md) explain how to document changes.
+
 Use Node 22 in a writable checkout. Run `npm ci --ignore-scripts` and `npm test` from the repository root. To test the container, run `docker build --target test -t knock-tests .` followed by `docker run --rm knock-tests`. A normal `docker build -t knocknock .` produces the production image.
 
 Server modules live in `src/` and browser assets in `public/`. The portal serves explicitly mapped URLs. Add new files to the appropriate ignore-file allowlists. Keep local configuration, credentials and data outside this checkout.

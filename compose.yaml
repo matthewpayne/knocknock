@@ -1,7 +1,10 @@
+# SPDX-License-Identifier: MIT
 services:
+# Knocknock deployment example. Replace sample origins, proxy settings, subnets and storage paths.
   knock:
     image: ghcr.io/matthewpayne/knocknock:latest
     restart: unless-stopped
+    # The runtime account must be able to write the private volume.
     user: "568:568"
     read_only: true
     cap_drop: [ALL]
@@ -16,11 +19,13 @@ services:
       ADMIN_ORIGIN: "https://admin.example.com"
       ADMIN_CIDRS: "192.0.2.0/24"
       TRUSTED_PROXY: ix-traefik-traefik-1
+    # Keep one private data directory per installation and one active replica.
     volumes:
       - /mnt/POOL/knockknock/data:/data
     networks:
       proxy:
         aliases: [knock-auth]
+      # Traefik must route to the correct listener because all three share a container.
     labels:
       traefik.enable: "true"
       traefik.docker.network: proxy
@@ -28,12 +33,14 @@ services:
       traefik.http.routers.knock.entrypoints: websecure
       traefik.http.routers.knock.service: knock
       traefik.http.services.knock.loadbalancer.server.port: "9000"
+      # Restrict the management hostname at the proxy as well as in the application.
       traefik.http.routers.knock-admin.rule: "Host(`admin.example.com`)"
       traefik.http.routers.knock-admin.entrypoints: websecure
       traefik.http.routers.knock-admin.service: knock-admin
       traefik.http.routers.knock-admin.middlewares: knock-lan@docker
       traefik.http.middlewares.knock-lan.ipallowlist.sourcerange: "192.0.2.0/24"
       traefik.http.services.knock-admin.loadbalancer.server.port: "9002"
+      # Attach this middleware to the matching application router. Keep the verifier private.
       traefik.http.middlewares.knock-jellyfin.forwardauth.address: "http://knock-auth:9001/verify/jellyfin"
       traefik.http.middlewares.knock-jellyfin.forwardauth.trustForwardHeader: "false"
       traefik.http.middlewares.knock-jellyfin.forwardauth.authRequestHeaders: "X-Knock-Unused"

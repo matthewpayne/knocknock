@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Knocknock Source allowlist. Add explicit entries for new files and their parent directories.
 *
 !/Dockerfile
 !/package.json
@@ -47,3 +49,10 @@
 
 !/LICENSE
 !/public/images/knock-*.png
+
+# Contributor documentation and editor defaults
+!/.editorconfig
+!/CONTRIBUTING.md
+!/docs/ARCHITECTURE.md
+!/docs/DEVELOPMENT.md
+!/docs/CODING-STANDARDS.md

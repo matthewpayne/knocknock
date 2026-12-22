@@ -1,0 +1,53 @@
+# Developing Knocknock
+
+Use Node.js 22, npm and Git in a separate writable checkout. Docker with Compose is useful for image testing. Use a full Git history for version calculations. Do not point a development instance at a live data volume.
+
+## Run the tests
+
+From the repository root, install the locked dependencies and run all three suites.
+
+```sh
+npm ci --ignore-scripts
+npm test
+```
+
+The suites run in separate Node processes. Test data directories are created relative to the working directory. The portal tests start a loopback HTTP server and invoke the recovery command against disposable data. No production credentials, MaxMind account or registry login are required.
+
+| Run one suite | Covers |
+| --- | --- |
+| `node tests/app.test.js` | Configuration migration, forwarded addresses, subnet boundaries, key grants and lockout |
+| `node tests/portal.test.js` | Portal actions, assets, invitations, network policies, GeoIP fixtures, MFA and recovery |
+| `node tests/updates.test.js` | Release arithmetic, simulated registry responses, concurrent lookups and caching |
+
+For a UI change, also run `node --check public/js/ui.js` and `node --check public/js/icons.js`. Syntax checks do not exercise browser interactions.
+
+## Build and test the image
+
+```sh
+docker compose config -q
+docker build --target test -t knock-tests .
+docker run --rm knock-tests
+docker build -t knocknock-local .
+```
+
+The test stage runs the suites inside the image. The final stage runs under UID and GID 568. The example Compose file references a published image. To test local code, use a private copy of the example with `image: knocknock-local`, distinct test hostnames, unique router names and an isolated writable data mount. Never reuse production service aliases on the same proxy network.
+
+## Exercise the portal
+
+For end-to-end tests, follow the [installation guide](INSTALLATION.md) with a test Traefik instance, valid HTTPS origins and a test application. Direct browser access to a Node listener skips the proxy context the server requires. The loopback test harness simulates the trusted listener and headers.
+
+1. Verify an unauthorized client cannot reach the protected application or the management site.
+2. Enroll a test user and confirm **Settings → Network diagnostics** agrees with the actual protected route. Verify the application still asks for its own login.
+3. Revoke the test grant and check the next request from an address with no other grant or permanent allow.
+4. For UI work, check the public and management pages at narrow and desktop widths. Test both colour modes, keyboard navigation, error messages and state after reload.
+5. For persistence changes, restart the test instance and check grants, settings and the upgrade path using synthetic data.
+
+## Adding a file
+
+The root [Git allowlist](../.gitignore) starts by ignoring everything. Add an exception for each intended source file and any new parent directories. Use `git check-ignore -v <path>` and `git status --short` to confirm the result. For image files, check the [Docker context](../.dockerignore) and [Dockerfile](../Dockerfile) too. For a new browser asset, review the route map, content type and security headers in `src/portal.js`.
+
+## Release checks
+
+Run `node scripts/release.js` on a full checkout to calculate the version for the current commit. It reads the committed package version and counts first-parent commits since the version line changed. Uncommitted edits do not affect it.
+
+The [workflow](../.github/workflows/publish.yml) validates Compose, runs image tests, checks a disposable container and publishes Linux amd64 and arm64 images. A push to main can publish a new version even for documentation changes. Use a review branch for work in progress. See the [release notes in the README](../README.md#automatic-versions-and-updates) for tag behaviour.

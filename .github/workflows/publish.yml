@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Knocknock image validation and release pipeline.
 name: Test and publish
 on:
   push:
@@ -14,6 +16,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      # The version calculation needs first-parent history back to the package version change.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -29,6 +32,7 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "CREATED=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
           echo "REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      # Exercise storage and CLI operations on disposable data before authenticating to GHCR.
       - name: Validate and smoke test
         run: |
           set -eu
@@ -42,6 +46,7 @@ jobs:
           for attempt in {1..10}; do docker exec smoke node app.js health && break; sleep 1; done
           docker exec smoke node app.js health
           docker exec smoke sh -ec 'test -s /data/config.json; test -s /data/authorizations.json; node app.js issue demo jellyfin >/dev/null; node app.js list | grep "demo jellyfin inactive"; node app.js revoke demo'
+      # Enable the second target architecture for the publication build.
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -49,6 +54,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Publish exact tags for reproducibility. Only the current main tip may advance moving aliases.
+      # The update checker reads version and revision from the multi-platform index.
       - name: Build and publish both architectures
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

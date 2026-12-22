@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Knocknock Build context allowlist. Include only assets required by the Dockerfile.
 **
 !Dockerfile
 !package.json

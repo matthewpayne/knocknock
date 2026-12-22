@@ -1,6 +1,8 @@
+/* SPDX-License-Identifier: MIT */
 * {
   box-sizing: border-box;
 }
+/* Knocknock theme defaults. The browser applies saved palette variables at runtime. */
 :root {
   --accent: #12765b;
   --paper: #fff;
@@ -21,6 +23,7 @@
   --mute: #a6bdb6;
   color-scheme: dark;
 }
+/* Page layout and typography */
 body {
   margin: 0;
   color: var(--ink);
@@ -63,6 +66,7 @@ a {
 small {
   font-size: 13px;
 }
+/* Shared header, navigation and identity marks */
 header,
 .bar,
 .row,
@@ -117,6 +121,7 @@ nav {
 nav button {
   white-space: nowrap;
 }
+/* Button treatments and destructive actions */
 button,
 .button {
   display: inline-flex;
@@ -155,6 +160,7 @@ nav .active {
 .dark .danger {
   color: #ffa799;
 }
+/* Cards, rows and form controls */
 section,
 dialog,
 .tile {
@@ -233,6 +239,7 @@ input[name='pin'] {
   letter-spacing: 0.32em;
   font-size: 24px;
 }
+/* Dialogs and transient notices */
 dialog {
   width: min(520px, 96vw);
   max-height: 90dvh;
@@ -258,6 +265,7 @@ dialog::backdrop {
 #notice:empty {
   display: none;
 }
+/* Sign-in, enrollment and launcher tiles */
 .gate {
   max-width: 510px;
   padding-top: clamp(24px, 7vh, 100px);
@@ -331,6 +339,7 @@ details {
 summary {
   cursor: pointer;
 }
+/* Compact layouts */
 @media (max-width: 540px) {
   main {
     padding: 18px 12px 80px;
@@ -351,6 +360,7 @@ summary {
     gap: 10px;
   }
 }
+/* Emergency pause controls remain visually distinct from the selected theme. */
 .emergency {
   background: #b32336;
   color: white;
@@ -363,6 +373,7 @@ summary {
   padding: 16px 20px;
   margin-bottom: 18px;
 }
+/* Launcher layouts and the admin preview */
 .launcher-heading {
   margin: 18px 0 12px;
 }
@@ -397,6 +408,7 @@ dialog.preview {
 .row-copy {
   flex: 1 1 170px;
 }
+/* Icon catalog, transparency preview and image editing tools */
 .icon-picker {
   min-width: 0;
 }
@@ -459,6 +471,7 @@ img.mark {
   margin-top: 8px;
 }
 
+/* Network rule enforcement switch */
 .enforcement {
   display: inline-flex;
   align-items: center;
@@ -492,6 +505,7 @@ img.mark {
 .enforcement input:not(:checked) ~ .on { display: none; }
 .enforcement input:disabled { opacity: .6; }
 
+/* Palette editor. Preview variables stay scoped to each sample. */
 .palette { min-width: 0; padding: 16px; }
 .palette .actions i {
   width: 15px;
@@ -522,8 +536,10 @@ img.mark {
 }
 .sample section { margin: 0; }
 .sample p { margin: 16px 0; }
+/* Keep the request honeypot out of the visible form. */
 .contact-extra { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 
+/* Settings navigation and network diagnostic results */
 .settings-menu {
   flex-wrap: wrap;
   gap: 6px;
