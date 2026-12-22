@@ -65,3 +65,24 @@ To uninstall on Windows run the following from the scripts folder and separately
 - To add another app, duplicate the three middleware labels with a unique name and /verify/APP path. Add the middleware to that app's router and issue keys with both scopes, e.g. issue family jellyfin abs. Restarting the service preserves active grants.
 - No public DNS, port forwarding or UniFi settings are changed by this package. Verify your public port assignment separately.
 - For local tests use Node 22, run `npm ci --ignore-scripts` and then `npm test` in a writable checkout.
+
+## Traefik hardening checklist
+
+1. Keep port 9001 on the private proxy network. Limit the admin hostname to management addresses at the firewall and Traefik. Verify that neither the admin hostname nor direct application ports are available from the public Internet over IPv4 or IPv6.
+2. Confirm that KnockKnock sees the actual client address. Keep insecure forwarded header and proxy protocol trust disabled. Only trust explicitly configured upstream proxies. Confirm an unauthorized connection receives 403 before inviting users.
+3. Use valid HTTPS certificates and redirect ordinary HTTP to HTTPS at the edge. After verifying certificate renewal and every service on the hostname, consider HSTS. Start with a short lifetime. Leave subdomain coverage and preloading off unless you have audited their wider impact.
+4. Limit requests at the public portal router. Test with users sharing an address and tune the burst for normal page loads. Keep streaming routes and the private ForwardAuth endpoint separate.
+
+Optional Docker label example for the public portal, assuming clients connect directly to Traefik. Merge with existing router middleware names instead of overwriting them. These labels are illustrative and are not enabled by the supplied Compose file.
+
+```yaml
+traefik.http.middlewares.kk-https.headers.stsSeconds: "300"
+traefik.http.middlewares.kk-limit.ratelimit.average: "20"
+traefik.http.middlewares.kk-limit.ratelimit.period: "1s"
+traefik.http.middlewares.kk-limit.ratelimit.burst: "40"
+traefik.http.routers.knock.middlewares: "kk-https@docker,kk-limit@docker"
+```
+
+Check the HTTPS response for Strict-Transport-Security before raising the lifetime. Retain the admin LAN filter when adding any headers to the admin router. See Traefik’s [Headers](https://doc.traefik.io/traefik/middlewares/http/headers/) and [RateLimit](https://doc.traefik.io/traefik/middlewares/http/ratelimit/) documentation.
+
+The portal serves a permissive robots.txt so compliant search crawlers can read its noindex headers and HTML metadata. This is a search visibility preference. Keep access controls in place. See [Google’s guidance on noindex](https://developers.google.com/search/docs/crawling-indexing/block-indexing).

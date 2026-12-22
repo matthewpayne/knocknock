@@ -152,6 +152,7 @@ function serve() {
   for(const port of [9000,9001,9002]) {
     const admin=port===9002, verify=port===9001;
     const server=http.createServer({requestTimeout:10000,headersTimeout:8000,maxHeaderSize:32768},async(req,res)=>{
+      portal.securityHeaders(res);
       res.setHeader('Cache-Control','no-store');
       res.setHeader('Content-Type','application/json');
       try {

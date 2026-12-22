@@ -66,3 +66,15 @@ Pause all access persists until an administrator selects Resume access. ForwardA
 In Apps choose Add application or Edit. The sample shows your current uploaded image, selected Microsoft Fluent icon, or name initial. Use the search box under Choose a Microsoft Fluent icon and select a symbol. Save the application. Use initial removes a custom image or icon. Images stay in the private data volume. The Docker image bundles the Fluent System Icons package locally under the MIT license (see FLUENT-LICENSE.txt).
 
 The checkerboard in the editor shows transparent pixels. Use Trim padding to crop unused transparent margins. Remove white border clears near-white pixels connected to the edges and trims the result. These optional edits produce a PNG up to 240 pixels on the longest side. Review the preview, especially if the artwork has white edges. Undo edits restores the selected source before saving. Unedited uploads keep their original bytes.
+
+## Portal colours and icons
+
+In **Settings → Appearance and enrollment**, choose Light, Dark or Follow browser. Follow browser responds to preference changes while the page is open. Existing installations start with their saved accent. Each palette has its own Ocean, Violet and Copper presets, colour pickers, contrast warning and reset. Check both previews, then select **Save portal settings**. A background image covers the page colour. Browser theme colour affects supported browser controls. Administration keeps standard text and surface colours so you can recover from a hard-to-read palette.
+
+Your existing portal logo is separate from the browser icon. Under **Browser and home screen icon**, upload a PNG, JPEG or WebP up to 2 MB, or select **Use saved portal logo** to make a copy. A square 512 px image works best. **Restore default icon** changes only the browser and home-screen artwork. Existing home-screen shortcuts may need to be removed and added again.
+
+On a phone, open the regular portal address and use the browser’s Add to Home Screen command. The manifest launches the portal root. Avoid bookmarking an invitation URL. Access still requires the server to be online.
+
+## Public requests
+
+A hidden field filters simple form bots. One pending request per normalized email stays in the queue for 24 hours. Submitting again from the original IP returns its reference. A different IP receives a separate reference linked to the same queue item. Only the five latest additional references are retained. Review the original details and verify the requester separately before issuing an invitation. The shared answer, email and reference alone do not verify identity.

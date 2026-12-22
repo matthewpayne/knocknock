@@ -130,22 +130,113 @@ const mail = (email, subject, body, label) =>
   esc(label) +
   '</a>';
 const fallback = { title: 'knocknock', accent: '#12765b', theme: 'light' };
+const paletteLabels = {
+  soft: 'Page and inputs', paper: 'Cards and tiles', ink: 'Main text',
+  mute: 'Secondary text', line: 'Borders', accent: 'Icons and highlights', button: 'Primary buttons', chrome: 'Browser theme',
+};
+const presets = {
+  Default: {
+    light: ['#f2f5f3','#ffffff','#162825','#526962','#dbe4df','#12765b','#12765b','#12765b'],
+    dark: ['#0a1816','#142421','#e9f5f0','#a6bdb6','#2e433e','#12765b','#12765b','#12765b'],
+  },
+  Ocean: {
+    light: ['#edf5fc','#ffffff','#102943','#48617a','#c9dceb','#036b86','#175ab0'],
+    dark: ['#081626','#11263d','#eef7ff','#afcbe1','#304e6a','#56d4e7','#80baff'],
+  },
+  Violet: {
+    light: ['#f5f2fc','#ffffff','#261d3c','#615475','#ded5ee','#7e399e','#603abb'],
+    dark: ['#171224','#251d36','#f6f1ff','#cabcde','#493c61','#e2a6ff','#bda5ff'],
+  },
+  Copper: {
+    light: ['#f8f3eb','#fffdf9','#37271f','#735747','#e1d3c4','#a44314','#883717'],
+    dark: ['#1b1614','#2c231f','#fff5e8','#d9c3ae','#594539','#ffb471','#ffa273'],
+  },
+};
+function preset(name, mode) {
+  return Object.fromEntries(Object.keys(paletteLabels).map((key, i) => [key, presets[name][mode][i] || presets[name][mode][5]]));
+}
+function colours(b, mode) {
+  const accent = b.accent || fallback.accent;
+  return { ...preset('Default', mode), accent, button: accent, chrome: accent, ...b.palettes?.[mode] };
+}
+function luminance(hex) {
+  const [r, g, b] = hex.slice(1).match(/../g).map(pair => {
+    const c = parseInt(pair, 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function paint(el, palette) {
+  for (const key of Object.keys(paletteLabels)) el.style.setProperty('--' + key, palette[key]);
+  const contrast = hex => luminance(hex) > 0.179 ? '#000000' : '#ffffff';
+  el.style.setProperty('--contrast', contrast(palette.accent));
+  el.style.setProperty('--button-text', contrast(palette.button));
+}
+function paletteEditor(b, mode) {
+  const values = colours(b, mode);
+  const label = mode === 'light' ? 'Light' : 'Dark';
+  const choices = Object.keys(presets).slice(1).map(name => {
+    const set = preset(name, mode);
+    const dots = [set.paper, set.accent, set.button].map(c => '<i style="background:' + c + '"></i>').join('');
+    return '<button type="button" data-preset="' + name + '">' + dots + name + '</button>';
+  }).join('');
+  return '<fieldset class="palette" data-mode="' + mode + '"><legend>' + label + ' colours</legend>' +
+    '<div class="actions">' + choices + '<button type="button" data-preset="Default">Reset ' + label + '</button></div>' +
+    '<div class="palette-layout"><div class="swatches">' +
+    Object.entries(paletteLabels).map(([key, title]) =>
+      field(title, mode + '_' + key, values[key], 'color')).join('') +
+    '</div><div><div class="sample"><section><div class="brand">' + icon(b.title || 'K', b.logo) + '<strong>' +
+    esc(b.title) + '</strong></div><p>' + esc(b.message) +
+    '</p><span class="button primary">Renew access</span></section></div>' +
+    '<small class="contrast-note" role="status"></small></div></div></fieldset>';
+}
+function paletteValues(form, mode) {
+  return Object.fromEntries(Object.keys(paletteLabels).map(k => [k, form.elements[mode + '_' + k].value]));
+}
+function previewPalette(fieldset) {
+  const f = fieldset.form;
+  const values = paletteValues(f, fieldset.dataset.mode);
+  const sample = fieldset.querySelector('.sample');
+  paint(sample, values);
+  sample.querySelector('strong').textContent = f.elements.title.value;
+  sample.querySelector('p').textContent = f.elements.message.value;
+  const low = ['ink', 'mute'].some(k => ['paper', 'soft'].some(bg => {
+    const a = luminance(values[k]), b = luminance(values[bg]);
+    return (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05) < 4.5;
+  }));
+  fieldset.querySelector('.contrast-note').textContent = low
+    ? 'Low text contrast. Try lighter text or a darker background, or the reverse.'
+    : 'Live preview · Button text adjusts automatically.';
+}
+document.addEventListener('input', event => {
+  const fieldset = event.target.closest('.palette');
+  if (fieldset) previewPalette(fieldset);
+  else if (['title','message'].includes(event.target.name))
+    event.target.form?.querySelectorAll('.palette').forEach(previewPalette);
+});
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-preset]');
+  if (!button) return;
+  const fieldset = button.closest('.palette');
+  const mode = fieldset.dataset.mode;
+  for (const [key,value] of Object.entries(preset(button.dataset.preset, mode)))
+    fieldset.form.elements[mode + '_' + key].value = value;
+  previewPalette(fieldset);
+});
+const browserTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+browserTheme?.addEventListener?.('change', () => {
+  const b = current?.data?.brand || current?.brand;
+  if (b?.theme === 'auto') style(b);
+});
 function style(b) {
   const e = document.documentElement;
   document.title = b.pageTitle || b.title;
-  e.classList.toggle(
-    'dark',
-    b.theme === 'dark' || (b.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches),
-  );
-  e.style.setProperty('--accent', b.accent);
-  const rgb = b.accent
-    .slice(1)
-    .match(/../g)
-    .map((x) => parseInt(x, 16));
-  e.style.setProperty(
-    '--contrast',
-    rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 153 ? '#101915' : 'white',
-  );
+  const dark = b.theme === 'dark' || (b.theme === 'auto' && browserTheme?.matches);
+  e.classList.toggle('dark', !!dark);
+  const mode = dark ? 'dark' : 'light';
+  // Keep custom low-contrast colours out of the administration controls.
+  paint(e, colours(current.admin ? { accent: b.accent } : b, mode));
+  if (!current.admin) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colours(b, mode).chrome);
   document.body.style.background =
     b.background && !current.admin
       ? 'linear-gradient(#10282866,#10282888),url(' + b.background + ') center/cover fixed'
@@ -204,6 +295,7 @@ function gate(b, html, wide = false, preview = false) {
       '</div>',
   );
   const body = dialog.querySelector('.preview-body');
+  paint(body, colours(b, document.documentElement.classList.contains('dark') ? 'dark' : 'light'));
   if (b.background)
     body.style.background = 'linear-gradient(#10282866,#10282888),url(' + b.background + ') center/cover';
   body.querySelectorAll('a').forEach((a) => {
@@ -295,7 +387,7 @@ function portal(s, preview = false) {
       '</div>';
   }
   if(s.prompt&&!invite&&!preview)html+='<details><summary>Request access</summary>'+
-    form('request',field('Email','email','','email','required')+field('Device (optional)','device')+
+    form('request','<div class="contact-extra" aria-hidden="true"><label>Leave empty<input name="website" tabindex="-1" autocomplete="off"></label></div>'+field('Email','email','','email','required')+field('Device (optional)','device')+
       field('Message (optional)','message','','text','maxlength="240"')+field(s.prompt,'answer','','text','required'),'Send request')+'</details>';
   gate(b, html, !!u?.expires, preview ? u : false);
 }
@@ -556,7 +648,7 @@ function panel(d) {
       );
     case 'Requests':
       return section('Pending review',blank('Requests expire after 24 hours. Verify the requester independently. For a new contact, create a user first.')+
-        (d.requests.map(q=>row(q.ref+' · '+q.email,[d.users.some(u=>u.email?.toLowerCase()===q.email)?'Email on file':'Unknown email',q.ip,when(q.at),q.device,q.message].filter(Boolean).join(' · '),
+        (d.requests.map(q=>row(q.ref+' · '+q.email,[d.users.some(u=>u.email?.toLowerCase()===q.email)?'Email on file':'Unknown email',q.ip,when(q.at),q.device,q.message,...(q.related||[]).map(x=>x.ref+" · "+x.ip)].filter(Boolean).join(' · '),
           btn('Review','review',q.ref)+btn('Reject','reject',q.ref,'danger'))).join('')||blank('No pending requests.')))+
         section('Request form',form('requestGate',toggle('Accept requests, including unknown addresses','enabled',d.requestGate.enabled)+
           field('Challenge shown to visitors','prompt',d.requestGate.prompt||'What is our shared word?')+
@@ -703,10 +795,9 @@ function panel(d) {
             portalSettings(d.brand, d.url, d.days, d.daysMax) +
               field('Welcome message', 'message', d.brand.message) +
               field('Footer', 'footer', d.brand.footer) +
-              grid(
-                field('Accent', 'accent', d.brand.accent, 'color'),
-                select('Theme', 'theme', d.brand.theme, { auto: 'System', dark: 'Dark', light: 'Light' }),
-              ) +
+              select('Portal theme', 'theme', d.brand.theme, { auto: 'Follow browser', dark: 'Dark', light: 'Light' }) +
+              blank('Choose a preset or customise each palette. Save portal settings to publish both. A background image covers the page colour.') +
+              paletteEditor(d.brand, 'light') + paletteEditor(d.brand, 'dark') +
               grid(
                 assetField('Logo', 'logo', d.brand.logo),
                 assetField('Background', 'background', d.brand.background),
@@ -714,6 +805,12 @@ function panel(d) {
               '<p>PNG, JPEG or WebP up to 250 KB. Update router and DNS separately for URL changes.</p>',
             'Save portal settings',
           ),
+        ) +
+        section(
+          'Browser and home screen icon',
+          '<div class="row"><img class="mark" alt="Current icon" src="/icon-192.png">' +
+          (d.brand.logo ? btn('Use saved portal logo','useLogo') : '') + btn('Restore default icon','defaultIcon') + '</div>' +
+          form('saveIcons', '<label>PNG, JPEG or WebP (512 px recommended)<input type="file" name="iconFile" accept="image/png,image/jpeg,image/webp" required></label>', 'Save icon'),
         ) +
         section(
           'Administrator credentials',
@@ -781,6 +878,7 @@ function admin(d) {
     '</h1>' +
     panel(d) +
     '</main>';
+  root.querySelectorAll('.palette').forEach(previewPalette);
   if (tab === 'Overview' && d.build) void updateStatus();
 }
 async function refresh() {
@@ -796,6 +894,22 @@ function problem(e, form) {
   const el = form?.querySelector('.error') || dialog.querySelector('.error');
   if (el && el.isConnected) el.textContent = e.message;
   else notice(e.message);
+}
+async function saveIcon(file) {
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.max(image.width, image.height);
+    const icons = {};
+    for (const size of [16,32,180,192,512]) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const w = size * image.width / scale, h = size * image.height / scale;
+      canvas.getContext('2d').drawImage(image, (size-w)/2, (size-h)/2, w, h);
+      icons[size] = canvas.toDataURL('image/png').split(',')[1];
+    }
+    await api('saveIcons', { icons });
+    return location.reload();
+  } finally { image.close(); }
 }
 async function imageData(fd, k, previous = '') {
   const file = fd.get(k);
@@ -831,9 +945,15 @@ document.addEventListener('submit', async (e) => {
   const f = e.target,
     fd = new FormData(f),
     action = f.dataset.action,
-    button = f.querySelector('button');
+    button = f.querySelector('button.primary');
   button.disabled = true;
   try {
+    if (action === 'saveIcons') {
+      const file = fd.get('iconFile');
+      if (file.size > 2000000 || !['image/png','image/jpeg','image/webp'].includes(file.type))
+        throw Error('Choose a PNG, JPEG or WebP up to 2 MB.');
+      return await saveIcon(file);
+    }
     const b = Object.fromEntries(fd);
     b.id = f.dataset.id;
     for (const input of f.querySelectorAll('input[type=number]')) b[input.name] = Number(input.value);
@@ -849,7 +969,9 @@ document.addEventListener('submit', async (e) => {
         pageTitle: b.pageTitle,
         support: b.support,
         theme: b.theme || old.theme,
-        accent: b.accent || old.accent,
+        accent: old.accent,
+        palettes: action === 'settings'
+          ? { light: paletteValues(f, 'light'), dark: paletteValues(f, 'dark') } : undefined,
         message: b.message ?? 'Secure access to your applications',
         footer: b.footer || '',
         logo: await imageData(fd, 'logo', old.logo),
@@ -927,6 +1049,16 @@ document.addEventListener('click', async (e) => {
     if(['removeBlock','reject','geoUpdate'].includes(op)){
       if(op!=='geoUpdate'&&!confirm('Apply this change?'))return;
       await api(op,{id});return await refresh();
+    }
+    if (op === 'useLogo') {
+      const [prefix, encoded] = d.brand.logo.split(',');
+      const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+      return await saveIcon(new Blob([bytes], {type: prefix.slice(5, -7)}));
+    }
+    if (op === 'defaultIcon') {
+      if (!confirm('Replace the custom icon with the KnockKnock icon?')) return;
+      await api(op);
+      return location.reload();
     }
     if (op === 'close') return dialog.close();
     if (op === 'cancelInvite') {

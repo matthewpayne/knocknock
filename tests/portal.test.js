@@ -92,6 +92,35 @@ async function test() {
   assert.equal(customBrand.title, 'Demo');
   assert.equal((await admin('state')).data.brand.pageTitle, 'KnockKnock');
   await admin('settings', { ...settings, brand: { ...settings.brand, pageTitle: 'x'.repeat(101) } }, 400);
+  const get = path => fetch(url + path, { headers: { peer: ip, 'x-forwarded-proto': 'https' } });
+  const palette = {soft:'#000000',paper:'#212121',ink:'#ffffff',mute:'#eeeeee',line:'#444444',
+    accent:'#abcdef',button:'#111111',chrome:'#112233'};
+  const brand = {...settings.brand, pageTitle:'A & <Test>', theme:'auto', palettes:{light:palette,dark:palette}};
+  await admin('settings',{...settings,brand});
+  assert.deepEqual((await user('state')).brand.palettes,brand.palettes);
+  await admin('settings',{...settings,brand:{...brand,palettes:{light:{...palette,ink:'red'}}}},400);
+  const home=await get('/');
+  assert.match(await home.text(), /<title>A &amp; &lt;Test&gt;<\/title>/);
+  assert.match(home.headers.get('x-robots-tag'),/noindex/);
+  assert.equal(home.headers.get('x-frame-options'),'DENY');
+  assert.match(home.headers.get('permissions-policy'),/camera=/);
+  assert.match(await (await get('/robots.txt')).text(), /Allow: \//);
+  const manifest=await (await get('/manifest.webmanifest')).json();
+  assert.equal(manifest.theme_color,palette.chrome);
+  assert.equal(manifest.icons.length,2);
+  const icons={};
+  for(const [n,path] of [[16,'favicon-16x16'],[32,'favicon-32x32'],[180,'apple-touch-icon'],[192,'icon-192'],[512,'icon-512']]){
+    const png=Buffer.from(await (await get('/'+path+'.png')).arrayBuffer());
+    assert.equal(png.readUInt32BE(16),n);
+    icons[n]=png.toString('base64');
+  }
+  assert.equal((await get('/favicon.ico')).headers.get('content-type'),'image/x-icon');
+  await admin('saveIcons',{icons:{...icons,16:'bad'}},400);
+  await admin('saveIcons',{icons});
+  assert.deepEqual(core.read('icons'),icons);
+  await admin('defaultIcon');
+  assert.deepEqual(core.read('icons'),{});
+  assert.equal((await (await get('/missing')).json()).error,'Not found.');
   await admin('settings', { ...settings, days: 120 });
   assert.equal((await user('state')).brand.pageTitle, '');
   await endpoint('admin', lan, 'other')('iconCatalog', {}, 401);
@@ -161,6 +190,11 @@ async function test() {
   await user('request',{email:'new@example.org',answer:'wrong'},400);
   const {ref}=await user('request',{email:'new@example.org',answer:'blue'});
   assert.match(ref,/^[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/);
+  await user('request',{email:'spam@example.org',website:'spam',answer:'blue'});
+  assert.equal((await user('request',{email:'NEW@example.org',answer:'blue'})).ref,ref);
+  const otherRef=(await endpoint('public',mobile)('request',{email:'new@example.org',answer:'blue'})).ref;
+  assert.notEqual(otherRef,ref);
+  assert.equal((await admin('state')).data.requests.length,1);
   assert.equal((await admin('state')).data.requests[0].email,'new@example.org');
   assert.equal(verify(ip),403);
   await admin('approve',{id,ref},400);

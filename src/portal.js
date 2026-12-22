@@ -32,10 +32,79 @@ function appIcon(value) {
 const files = {
   '/icons.js': ['../public/js/icons.js', 'text/javascript'],
   '/fluent-license.txt': ['../licenses/FLUENT-LICENSE.txt', 'text/plain; charset=utf-8'],
-  '/': ['../public/index.html', 'text/html; charset=utf-8'],
   '/ui.js': ['../public/js/ui.js', 'text/javascript'],
   '/style.css': ['../public/css/style.css', 'text/css'],
 };
+const sizes = { '/favicon-16x16.png': 16, '/favicon-32x32.png': 32, '/favicon.ico': 32,
+  '/apple-touch-icon.png': 180, '/icon-192.png': 192, '/icon-512.png': 512 };
+const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+function validateIcons(icons) {
+  const result = {};
+  for (const size of new Set(Object.values(sizes))) {
+    const value = icons?.[size];
+    check(typeof value === 'string' && value.length < 8 * size * size + 4096, 'Invalid icon size');
+    const bytes = Buffer.from(value, 'base64');
+    check(bytes.length > 32 && bytes.subarray(0,16).toString('hex') === '89504e470d0a1a0a0000000d49484452' &&
+      bytes.readUInt32BE(16) === size && bytes.readUInt32BE(20) === size, 'Invalid PNG dimensions');
+    result[size] = bytes.toString('base64');
+  }
+  return result;
+}
+function webAsset(url, res, b) {
+  const title = b.pageTitle || b.title;
+  const palette = b.palettes?.[b.theme === 'dark' ? 'dark' : 'light'];
+  const colour = palette?.chrome || b.accent;
+  const send = (type, data) => {
+    res.setHeader('Content-Type', type);
+    res.end(data);
+    return true;
+  };
+  if (url === '/') {
+    const safe = title.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    return send('text/html; charset=utf-8', html.replace('content="#12765b"', () => 'content="' + colour + '"')
+      .replace('<title>knocknock</title>', () => '<title>' + safe + '</title>'));
+  }
+  if (url === '/robots.txt') return send('text/plain; charset=utf-8', 'User-agent: *\nAllow: /\n');
+  if (url === '/manifest.webmanifest') return send('application/manifest+json', JSON.stringify({
+    name: title, short_name: b.title, start_url: '/', scope: '/', display: 'standalone',
+    background_color: palette?.soft || (b.theme === 'dark' ? '#0a1816' : '#f2f5f3'),
+    theme_color: colour, icons: [192,512].map(n => ({
+      src: '/icon-' + n + '.png', sizes: n + 'x' + n, type: 'image/png',
+    })),
+  }));
+  if (!Object.hasOwn(sizes, url)) return false;
+  const size = sizes[url];
+  const custom = read('icons', {})[size];
+  const png = custom ? Buffer.from(custom, 'base64') :
+    fs.readFileSync(path.join(__dirname, '../public/images/knock-' + size + '.png'));
+  if (url !== '/favicon.ico') return send('image/png', png);
+  const header = Buffer.from('00000100010020200000010020000000000016000000', 'hex');
+  header.writeUInt32LE(png.length, 14);
+  return send('image/x-icon', Buffer.concat([header, png]));
+}
+function palettes(input) {
+  if (input === undefined) return undefined;
+  const result = {};
+  for (const mode of ['light','dark']) {
+    result[mode] = {};
+    for (const key of ['soft','paper','ink','mute','line','accent','button','chrome']) {
+      const value = input?.[mode]?.[key];
+      check(typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value), 'Check the portal colours');
+      result[mode][key] = value;
+    }
+  }
+  return result;
+}
+function securityHeaders(res) {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, nosnippet, noimageindex');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()');
+}
+
 function check(ok, message = 'Request denied', code = 400) {
   if (!ok) throw Object.assign(Error(message), { status: code });
 }
@@ -313,6 +382,7 @@ function settings(s, b) {
     footer: text(a.footer, 160),
     support: mail(a.support),
     accent: a.accent,
+    palettes: palettes(a.palettes),
     theme: a.theme,
     logo: asset(a.logo),
     background: asset(a.background),
@@ -354,6 +424,12 @@ function adminAction(s, b, ip, session, key, res) {
   let result = {},
     subject = user?.name || '';
   switch (action) {
+    case 'saveIcons':
+      write('icons', validateIcons(b.icons));
+      break;
+    case 'defaultIcon':
+      write('icons', {});
+      break;
     case 'block': {
       const entries=[...new Set(text(b.entries,600000).replace(/#[^\n]*/g,'').split(/[\s,]+/).filter(Boolean))];
       const name=text(b.name), scope=text(b.scope,52);
@@ -634,11 +710,20 @@ function publicAction(s, b, ip, key, res) {
     check(!s.paused&&s.admin&&s.requestGate?.enabled,'Requests unavailable',403);
     throttle('request:'+ip,5);
     throttle('requests:global',60,minute);
+    const ref=crypto.randomBytes(6).toString('hex').toUpperCase().replace(/(.{4})(.{4})/,'$1-$2-');
+    if (b.website) return {ref};
     const email=mail(b.email).toLowerCase();
     check(email&&same(text(b.answer,80).toLowerCase(),s.requestGate.answer),'Check email and answer');
     const queue=pending(s);
+    const previous=queue.find(q=>q.email===email);
+    if(previous) {
+      if(previous.ip===ip) return {ref:previous.ref};
+      // A second network must not learn the original reference or replace its details.
+      previous.related = [...(previous.related || []), {ip,ref}].slice(-5);
+      write('portal',s);
+      return {ref};
+    }
     check(queue.length<200,'Queue full. Try later.',429);
-    const ref=crypto.randomBytes(6).toString('hex').toUpperCase().replace(/(.{4})(.{4})/,'$1-$2-');
     s.requests=[{ref,email,ip,device:text(b.device||''),message:text(b.message||'',240),at:now,until:now+day},...queue];
     write('portal',s);
     return {ref};
@@ -717,8 +802,7 @@ function reply(res, value) {
 async function handle(req, res, admin, ip) {
   try {
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
+    securityHeaders(res);
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
@@ -744,6 +828,7 @@ async function handle(req, res, admin, ip) {
       403,
     );
     if(!admin)check(!network.decide(ip,'public',store()).blocked,'Forbidden',403);
+    if (req.method === 'GET' && webAsset(req.url, res, store().brand)) return;
     const symbol = /^\/fluent\/([a-z0-9_]+)\.svg$/.exec(req.url);
     if (req.method === 'GET' && symbol && fluent.has(symbol[1])) {
       res.setHeader('Content-Type', 'image/svg+xml');
@@ -778,7 +863,7 @@ async function handle(req, res, admin, ip) {
     let n = 0;
     for await (const c of req) {
       n += c.length;
-      check(n <= (admin ? 800000 : 3000), 'Request too large', 413);
+      check(n <= (admin ? 2100000 : 3000), 'Request too large', 413);
       chunks.push(c);
     }
     let b;
@@ -831,7 +916,10 @@ async function handle(req, res, admin, ip) {
       console.warn(new Date().toISOString(), admin ? 'admin' : 'portal', 'denied', ip || 'untrusted');
     }
     res.statusCode = e.status || 500;
-    reply(res, { error: e.status ? e.message : 'Unable to complete request. Check server settings.' });
+    const publicMessages = {400:'Check the details and try again.',403:'Access denied.',404:'Not found.',
+      410:'Request expired.',413:'Request too large.',429:'Too many attempts. Try again later.'};
+    const error = admin && e.status ? e.message : publicMessages[res.statusCode] || 'Unable to complete request.';
+    reply(res, { error });
   }
 }
-module.exports = { init, handle, allowed, store };
+module.exports = { securityHeaders, init, handle, allowed, store };

@@ -145,8 +145,8 @@ button:disabled {
 }
 .primary,
 nav .active {
-  background: var(--accent);
-  color: var(--contrast, white);
+  background: var(--button, var(--accent));
+  color: var(--button-text, var(--contrast, white));
   border-color: transparent;
 }
 .danger {
@@ -491,3 +491,35 @@ img.mark {
 .enforcement input:checked ~ .off,
 .enforcement input:not(:checked) ~ .on { display: none; }
 .enforcement input:disabled { opacity: .6; }
+
+.palette { min-width: 0; padding: 16px; }
+.palette .actions i {
+  width: 15px;
+  height: 15px;
+  border: 1px solid #80808055;
+  border-radius: 50%;
+}
+.palette .actions i + i { margin-left: -11px; }
+.palette-layout {
+  margin-top: 16px;
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 295px), 1fr));
+}
+.swatches {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+}
+.swatches label { margin: 0; }
+.sample {
+  padding: 22px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.sample section { margin: 0; }
+.sample p { margin: 16px 0; }
+.contact-extra { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
