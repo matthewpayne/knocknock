@@ -458,3 +458,36 @@ img.mark {
 .image-tools .actions {
   margin-top: 8px;
 }
+
+.enforcement {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 136px;
+  margin: 8px 0;
+  cursor: pointer;
+}
+.enforcement input[type='checkbox'] {
+  appearance: none;
+  width: 40px;
+  height: 23px;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 20px;
+  background: #64748b;
+  cursor: pointer;
+}
+.enforcement input::before {
+  content: '';
+  display: block;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: white;
+}
+.enforcement input:checked { background: #b43c32; }
+.enforcement input:checked::before { transform: translateX(17px); }
+.enforcement input:checked ~ .off,
+.enforcement input:not(:checked) ~ .on { display: none; }
+.enforcement input:disabled { opacity: .6; }

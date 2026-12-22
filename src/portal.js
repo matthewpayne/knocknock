@@ -308,6 +308,7 @@ function settings(s, b) {
   );
   s.brand = {
     title: text(a.title, 60) || 'knocknock',
+    pageTitle: text(a.pageTitle ?? '', 100),
     message: text(a.message, 180),
     footer: text(a.footer, 160),
     support: mail(a.support),
@@ -358,20 +359,29 @@ function adminAction(s, b, ip, session, key, res) {
       const name=text(b.name), scope=text(b.scope,52);
       check(name && entries.length && entries.length<=20000,'Provide a reason and 1 to 20,000 addresses or CIDRs.');
       check(!scope || scope==='public'||(scope.startsWith('app:')&&valid(scope.slice(4))));
-      const until=b.hours?now+num(b.hours,1,87600)*3600000:null;
       const list=network.list();
-      check(list.length<200 && list.reduce((n,x)=>n+x.entries.length,0)+entries.length<=50000,'List capacity reached');
+      const existing=b.id ? list.find(r=>r.id===b.id) : null;
+      check(!b.id || existing,'Rule no longer exists');
+      const until=b.hours===undefined ? existing?.until ?? null :
+        b.hours===0 ? null : now+num(b.hours,1,87600)*3600000;
+      const others=list.filter(r=>r!==existing);
+      check(others.length<200 && others.reduce((n,x)=>n+x.entries.length,0)+entries.length<=50000,'List capacity reached');
       try {permanentRules(entries);} catch {check(false,'Invalid IP or CIDR. No changes made.');}
-      network.save([...list,{id:id(),name,scope,until,entries,override:b.override===true,monitor:b.monitor===true}]);
+      const rule={id:existing?.id ?? id(),name,scope,until,entries,override:b.override===true,monitor:b.monitor===true};
+      network.save(existing ? list.map(r=>r===existing ? rule : r) : [...list,rule]);
       subject=name;
       break;
     }
     case 'removeBlock':
-    case 'toggleBlock': {
+    case 'setEnforcement': {
       const list=network.list(),rule=list.find(r=>r.id===b.id);
       check(rule,'Rule not found');
       subject=rule.name;
-      if(action==='toggleBlock')rule.monitor=!rule.monitor;
+      if(action==='setEnforcement'){
+        check(typeof b.monitor==='boolean','Select an enforcement mode');
+        rule.monitor=b.monitor;
+        subject+=' · '+(rule.monitor?'Monitoring':'Enforced');
+      }
       network.save(list.filter(r=>action!=='removeBlock'||r!==rule));
       break;
     }
@@ -791,6 +801,7 @@ async function handle(req, res, admin, ip) {
       return reply(res, {
         admin: true,
         setup: !s.admin,
+        pageTitle: s.brand.pageTitle,
         origin: process.env.PORTAL_ORIGIN || '',
         data: auth ? adminInfo(s) : null,
       });

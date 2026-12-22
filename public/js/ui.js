@@ -132,7 +132,7 @@ const mail = (email, subject, body, label) =>
 const fallback = { title: 'knocknock', accent: '#12765b', theme: 'light' };
 function style(b) {
   const e = document.documentElement;
-  document.title = b.title;
+  document.title = b.pageTitle || b.title;
   e.classList.toggle(
     'dark',
     b.theme === 'dark' || (b.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches),
@@ -309,6 +309,7 @@ function portalSettings(b, url, days, max) {
       'required placeholder="https://knock.example.com"',
     ) +
     field('Portal name', 'title', b.title, 'text', 'required maxlength="60"') +
+    field('Page title (browser tab)', 'pageTitle', b.pageTitle, 'text', 'maxlength="100" placeholder="Leave blank to use the portal name"') +
     field('Contact for invitation requests (optional)', 'support', b.support, 'email') +
     grid(
       number('Remember devices (days)', 'days', days, 1, 365),
@@ -344,7 +345,7 @@ function adminGate(s) {
         ),
     );
 }
-const tabs = ['Overview', 'Users', 'Apps', 'Devices', 'API keys', 'Access', 'Network', 'Countries', 'Requests', 'Settings', 'Audit'];
+const tabs = ['Overview', 'Users', 'Apps', 'Devices', 'API keys', 'Access', 'Requests', 'Settings', 'Audit'];
 const blank = (t) => '<p>' + esc(t) + '</p>';
 const assetField = (label, key, src) =>
   field(label, key, '', 'file', 'accept="image/png,image/jpeg,image/webp"') +
@@ -473,6 +474,44 @@ async function updateStatus(force = false) {
     button.disabled = false;
   }
 }
+function enforcement(on, name, id = '') {
+  return '<label class="enforcement"><input type="checkbox" role="switch" name="enforced" ' +
+    'aria-label="Enforce ' + esc(name) + '" ' + (on ? 'checked ' : '') +
+    (id ? 'data-rule="' + esc(id) + '"' : '') +
+    '><span class="on">Enforced</span><span class="off">Monitoring</span></label>';
+}
+function networkRow(r) {
+  const expired = r.until && r.until <= Date.now();
+  const scope = !r.scope ? 'All public routes' : r.scope === 'public' ? 'Portal and API' : 'App · ' + r.scope.slice(4);
+  const detail = [
+    r.entries.length === 1 ? r.entries[0] : r.entries.length + ' entries',
+    scope, r.override ? 'Overrides permanent allows' : 'Permanent allows win',
+    r.until ? (expired ? 'Expired ' : 'Until ') + when(r.until) : 'Permanent',
+  ].join(' · ');
+  return row(r.name, detail,
+    (expired ? '<strong>Expired</strong>' : enforcement(!r.monitor, r.name, r.id)) +
+    btn('Edit', 'editBlock', r.id) + btn('Remove', 'removeBlock', r.id, 'danger'));
+}
+function blockEditor(d, op, id) {
+  const rule = op === 'editBlock' ? d.blocks.find(r => r.id === id) : null;
+  const bulk = op === 'importBlock';
+  const scopes = {'': 'All public routes', public: 'Portal and API',
+    ...Object.fromEntries(d.apps.map(a => ['app:' + a.slug, esc(a.name)]))};
+  if (rule?.scope && !Object.hasOwn(scopes, rule.scope)) scopes[rule.scope] = esc(rule.scope);
+  const addresses = rule || bulk
+    ? '<label>IPs and CIDRs, one per line<textarea rows="5" name="entries">' +
+      esc(rule?.entries.join('\n')) + '</textarea></label>'
+    : field('IP or CIDR', 'entries', '', 'text', 'required');
+  const expiry = rule?.until ? when(rule.until) : 'permanent';
+  return modal(rule ? 'Edit network rule' : bulk ? 'Import deny list' : 'Block IP or CIDR',
+    form('block', field('Reason or list name', 'name', rule?.name, 'text', 'required') +
+      (bulk ? '<label>Text file<input type="file" name="file" accept=".txt,.csv"></label>' : '') +
+      addresses + select('Scope', 'scope', rule?.scope || '', scopes) +
+      (rule ? blank('Current expiry · ' + expiry + '. Leave duration blank to keep it.') : '') +
+      field('Hours from now (0 for permanent)', 'hours', rule ? '' : 0, 'number', 'min="0" max="87600"') +
+      toggle('Override permanent allows', 'override', rule?.override) +
+      enforcement(rule ? !rule.monitor : !bulk, 'deny rule'), 'Save rule', rule?.id || ''));
+}
 function panel(d) {
   const user = (uid) => d.users.find((x) => x.id === uid)?.name || 'Unknown';
   const active = d.users.filter(
@@ -515,27 +554,6 @@ function panel(d) {
         ) +
         section('Recent activity', audit(6))
       );
-    case 'Network':
-      return section('Check application access',form('diagnose',grid(field('IP address','ip','','text','required'),
-        field('Application ID','app',d.apps[0]?.slug||'jellyfin','text','required')),'Run diagnostics'))+
-        section('Manual blocks and lists',blank('Permanent IPs in Access win unless a deny overrides them. Temporary grants do not bypass blocks.')+
-        btn('Block IP or CIDR','newBlock','','primary')+btn('Import list','importBlock')+
-        (d.blocks.map(r=>row(r.name,[r.scope||'All public routes',r.entries.length+' entries',
-          r.monitor?'Monitor only':r.override?'Overrides allows':'Allows win',r.until?(r.until<Date.now()?'Expired':'Until '+when(r.until)):'Permanent'].join(' · '),
-          btn('View','viewBlock',r.id)+btn(r.monitor?'Enforce':'Monitor','toggleBlock',r.id)+btn('Remove','removeBlock',r.id,'danger'))).join('')||blank('No blocks configured.')));
-    case 'Countries': {
-      const g=d.geo,p=d.countryPolicy||{};
-      return section('GeoLite2 Country',row(g.build?'Database installed '+when(g.build):'No database installed',
-        (g.error?'Update failed · ':'')+'Last attempt '+when(g.last),btn('Update now','geoUpdate'))+
-        form('geoConfig',grid(field('MaxMind account ID','account',g.account),field('License key (blank keeps saved key)','secret','','password','autocomplete="new-password"'))+
-          toggle('Check for a new database daily','automatic',g.automatic),'Save credentials')+
-        form('uploadGeo','<label>GeoLite2 Country CSV ZIP<input required type="file" name="database" accept=".zip"></label>','Install database'))+
-        section('Country rules',blank('Applies to the portal, API and every protected app. Administration stays accessible.')+
-          form('countryPolicy',select('Policy','mode',p.mode||'off',{off:'Disabled',allow:'Allow only selected countries',deny:'Block selected countries'})+
-          field('Two-letter codes, separated by commas','countries',p.countries?.join(', ')||'CA')+
-          toggle('Block unknown locations','unknown',p.unknown??true)+toggle('Monitor only','monitor',p.monitor??true)+
-          toggle('Override permanent allows','override',p.override),'Save country policy'));
-    }
     case 'Requests':
       return section('Pending review',blank('Requests expire after 24 hours. Verify the requester independently. For a new contact, create a user first.')+
         (d.requests.map(q=>row(q.ref+' · '+q.email,[d.users.some(u=>u.email?.toLowerCase()===q.email)?'Email on file':'Unknown email',q.ip,when(q.at),q.device,q.message].filter(Boolean).join(' · '),
@@ -622,12 +640,13 @@ function panel(d) {
             )
             .join(''),
       );
-    case 'Access':
+    case 'Access': {
+      const p = d.countryPolicy || {};
       return (
         section(
-          'Access policy',
+          'Allow · Permanent IPs and networks',
           blank(
-            'Permanent IPs bypass the knock for every app. Environment overrides take precedence over these saved settings.',
+            'These addresses can reach every app without a knock. They take priority over denies unless a rule explicitly overrides permanent allows. Environment settings take priority over saved values.',
           ) +
             form(
               'access',
@@ -643,7 +662,7 @@ function panel(d) {
             ),
         ) +
         section(
-          'Effective values',
+          'Active allows and limits',
           blank('Permanent addresses · ' + (d.activeIPs.join(', ') || 'None')) +
             blank(
               'Hours · ' +
@@ -654,10 +673,29 @@ function panel(d) {
                 d.effective.lockout_minutes +
                 ' min',
             ),
-        )
+        ) +
+        section('Deny · IPs and networks',
+          blank('Enforced rules block matching traffic. Monitoring shows matches in diagnostics without blocking. Temporary grants do not bypass enforced denies.') +
+          '<div class="actions">' + btn('Block IP or CIDR', 'newBlock', '', 'primary') +
+          btn('Import list', 'importBlock') + '</div>' +
+          (d.blocks.map(networkRow).join('') || blank('No deny rules configured.'))) +
+        section('Country rules',blank('Applies to the portal, API and all protected apps. Manage the country database in Settings. Disabled policies have no effect.')+
+          form('countryPolicy',select('Policy','mode',p.mode||'off',{off:'Disabled',allow:'Allow only selected countries',deny:'Block selected countries'})+
+          field('Two-letter codes, separated by commas','countries',p.countries?.join(', ')||'CA')+
+          toggle('Block unknown locations','unknown',p.unknown??true)+enforcement(!p.monitor && !!p.mode, 'country rules')+
+          toggle('Override permanent allows','override',p.override),'Save country policy'))
       );
-    case 'Settings':
+    }
+    case 'Settings': {
+      const g = d.geo;
       return (
+        section('Network diagnostics',form('diagnose',grid(field('IP address','ip','','text','required'),
+        field('Application ID','app',d.apps[0]?.slug||'jellyfin','text','required')),'Run diagnostics'))+
+        section('Country database · GeoLite2',row(g.build?'Database installed '+when(g.build):'No database installed',
+        (g.error?'Update failed · ':'')+'Last attempt '+when(g.last),btn('Update now','geoUpdate'))+
+        form('geoConfig',grid(field('MaxMind account ID','account',g.account),field('License key (blank keeps saved key)','secret','','password','autocomplete="new-password"'))+
+          toggle('Check for a new database daily','automatic',g.automatic),'Save credentials')+
+        form('uploadGeo','<label>GeoLite2 Country CSV ZIP<input required type="file" name="database" accept=".zip"></label>','Install database'))+
         section(
           'Appearance and enrollment',
           form(
@@ -695,6 +733,7 @@ function panel(d) {
               form('mfaStart', password('Current password', 'current'), 'Show setup QR code'),
             ))
       );
+    }
     case 'Audit':
       return section('Activity · last 200 events', audit(200));
   }
@@ -746,7 +785,7 @@ function admin(d) {
 }
 async function refresh() {
   current = await api('state');
-  const b = current.data?.brand || current.brand || fallback;
+  const b = current.data?.brand || current.brand || { ...fallback, pageTitle: current.pageTitle };
   style(b);
   if (current.admin) {
     if (current.data) admin(current.data);
@@ -769,6 +808,24 @@ async function imageData(fd, k, previous = '') {
     r.readAsDataURL(file);
   });
 }
+document.addEventListener('change', async (event) => {
+  const control = event.target;
+  const id = control.dataset.rule;
+  if (!id) return;
+  const monitor = !control.checked;
+  control.disabled = true;
+  try {
+    await api('setEnforcement', { id, monitor });
+    const rule = current.data?.blocks.find(r => r.id === id);
+    if (rule) rule.monitor = monitor;
+    notice(monitor ? 'Rule is monitoring' : 'Rule is enforced');
+  } catch (err) {
+    control.checked = monitor;
+    problem(err);
+  } finally {
+    control.disabled = false;
+  }
+});
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target,
@@ -789,6 +846,7 @@ document.addEventListener('submit', async (e) => {
       const old = current.data?.brand || fallback;
       b.brand = {
         title: b.title,
+        pageTitle: b.pageTitle,
         support: b.support,
         theme: b.theme || old.theme,
         accent: b.accent || old.accent,
@@ -801,6 +859,8 @@ document.addEventListener('submit', async (e) => {
       delete b.background;
     }
     for(const k of ['override','monitor','automatic','verified','unknown']) b[k]=fd.has(k);
+    if (action === 'block' || action === 'countryPolicy') b.monitor = !fd.has('enforced');
+    if (action === 'block' && fd.get('hours') === '') delete b.hours;
     if(action==='uploadGeo'){
       const response=await fetch('/country',{method:'POST',headers:{'x-knock-ui':'1'},body:fd.get('database')});
       if(!response.ok)throw Error((await response.json()).error);
@@ -856,16 +916,7 @@ document.addEventListener('click', async (e) => {
     d = current.data;
   button.disabled = true;
   try {
-    if(op==='newBlock'||op==='importBlock'){
-      const bulk=op==='importBlock';
-      return modal(bulk?'Import blocklist':'Block IP or CIDR',form('block',
-        field('Reason or list name','name','','text','required')+
-        (bulk?'<label>Text file<input type="file" name="file" accept=".txt,.csv"></label><label>Or paste IPs and CIDRs<textarea rows="5" name="entries"></textarea></label>':field('IP or CIDR','entries','','text','required'))+
-        select('Scope','scope','',{'':'All public routes',public:'Portal and API',...Object.fromEntries(d.apps.map(a=>['app:'+a.slug,esc(a.name)]))})+
-        field('Duration in hours (0 for permanent)','hours',0,'number','required min="0" max="87600"')+
-        toggle('Override permanent allows','override',false)+toggle('Monitor only','monitor',bulk),'Save rule'));
-    }
-    if(op==='viewBlock')return modal('Addresses','<textarea rows="10" readonly>'+esc(d.blocks.find(x=>x.id===id).entries.join('\n'))+'</textarea>');
+    if (['newBlock', 'importBlock', 'editBlock'].includes(op)) return blockEditor(d, op, id);
     if(op==='review'){
       const q=d.requests.find(x=>x.ref===id);
       return modal('Review '+id,row(q.email,q.ip+' · '+q.message)+blank('Verify identity separately. Approval replaces any pending invite for the selected user.')+
@@ -873,7 +924,7 @@ document.addEventListener('click', async (e) => {
           select('Account to invite','account','',{'':'Select account',...Object.fromEntries(d.users.filter(u=>u.enabled).map(u=>[u.id,esc(u.name+' · '+u.email+' · '+u.apps.join(', '))]))})+
           toggle('I verified the requester independently','verified',false),'Approve and generate invitation'));
     }
-    if(['removeBlock','toggleBlock','reject','geoUpdate'].includes(op)){
+    if(['removeBlock','reject','geoUpdate'].includes(op)){
       if(op!=='geoUpdate'&&!confirm('Apply this change?'))return;
       await api(op,{id});return await refresh();
     }
