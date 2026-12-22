@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-FROM node:22-alpine AS base
+FROM node:26-alpine AS base
 # Knocknock runtime shared by the test and production stages.
 WORKDIR /app
 RUN mkdir -p /data && chown 568:568 /data
