@@ -404,7 +404,7 @@ function publicInfo(s, key, ip) {
   return {
     brand: s.brand,
     ready: !!s.admin,
-    prompt: s.admin && s.requestGate?.enabled ? s.requestGate.prompt : '',
+    prompt: !u && s.admin && s.requestGate?.enabled ? s.requestGate.prompt : '',
     ip,
     account: u
       ? {

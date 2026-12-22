@@ -281,6 +281,15 @@ dialog::backdrop {
   font-size: 17px;
   padding: 15px;
 }
+.launcher + form { margin-top: 22px; }
+.gate form[data-action="knock"] + p { margin-top: 10px; }
+.access-controls .primary {
+  margin-top: 12px;
+  color: white;
+  border-color: transparent;
+}
+.access-controls .stop-network { background: #a34b06; }
+.access-controls .forget-browser { background: #b42332; }
 .gate footer {
   text-align: center;
   color: var(--mute);

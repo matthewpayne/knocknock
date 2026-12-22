@@ -451,7 +451,9 @@ async function test() {
   const second = (await admin('invite', { id })).invitation.split('#invite=')[1];
   await roam('enroll', { invite: second, pin: '100000' }, 403);
   await roam('enroll', { invite: second, pin: '000027' });
+  assert.equal((await roam('state')).prompt, '');
   await roam('disconnect');
+  assert.equal((await roam('state')).prompt, '');
   const stopped = (await roam('state')).account;
   assert.equal(stopped.expires, null);
   assert.deepEqual(stopped.apps, []);
@@ -459,6 +461,7 @@ async function test() {
   await roam('knock');
   assert.equal(verify(mobile), 204);
   await roam('forget');
+  assert.equal((await roam('state')).prompt, 'Shared word?');
   assert.equal(verify(mobile), 403);
   // Simulate an upgrade without a stored revision. Issuing a key must not
   // change the portal file, and saving a new password must retire that key.
