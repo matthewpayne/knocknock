@@ -33,7 +33,7 @@ In Settings you can change the setup values, update credentials, enroll optional
 - Add the launcher application with the same scope as the Traefik ForwardAuth path, for example jellyfin. A tile is only a link. Protect the actual service with its own middleware and retain the application's normal authentication.
 - In Users, assign scopes and select a return policy. Default is a six-digit PIN on an enrolled device. One tap allows any person using that browser to renew. New invitation each time requires a fresh invitation after the grant lapses. Set the PIN yourself or leave it blank for user choice. A user cannot guess PINs from the public landing page.
 - Choose Invite. Copy the single-use link or open a mail draft. Send it privately to the intended recipient. A replacement invalidates the previous link. Links expire in 24 hours. Deliver any assigned PIN separately. No email codes, automatic sending or public registration. A support email enables an invitation request draft.
-- The browser opens the private fragment link and submits the PIN. The device cookie is Secure, HttpOnly and host-only. Each user has one active IP at a time. A new knock replaces the previous grant. The launcher appears for the active device. Disconnect removes the grant, Forget also removes this device. Changing a PIN or policy removes existing devices. Remember time can be inherited or customized for each account. Increasing the default does not extend already issued cookies.
+- The browser opens the private fragment link and submits the PIN. The device cookie is Secure, HttpOnly and host-only. Each user has one active IP at a time. A new knock replaces the previous grant. The launcher appears for the active device. **Stop access** ends your temporary grant and keeps the browser enrolled. Invitation-only accounts need another invitation. **Forget this browser** also removes the device. Changing a PIN or policy removes existing devices. Remember time can be inherited or customized for each account. Increasing the default does not extend already issued cookies.
 - API keys each have a separate renewable IP. Automation or another portal account can still authorize a shared IP after disconnect. Permanent rules apply globally. Public IP grants do not identify individual people on a shared network.
 - Portal data including PIN hashes, device token hashes, MFA secrets, branding and recent activity is stored in portal.json. The first portal startup copies config.json to config.pre-portal.json. The old config and grant files continue to work. Do not edit live data. Authentication rejections are logged to container output. The Audit page contains the latest 200 recorded actions.
 
@@ -78,3 +78,12 @@ On a phone, open the regular portal address and use the browser’s Add to Home 
 ## Public requests
 
 A hidden field filters simple form bots. One pending request per normalized email stays in the queue for 24 hours. Submitting again from the original IP returns its reference. A different IP receives a separate reference linked to the same queue item. Only the five latest additional references are retained. Review the original details and verify the requester separately before issuing an invitation. The shared answer, email and reference alone do not verify identity.
+
+### Review and approve
+
+Open **Requests → Review**. A single enabled email match is preselected. If several accounts match or the matching account is disabled, choose an account manually. An unknown address opens **Create new user**.
+
+- **New user** uses the usual account fields. The request supplies the email. Enter a unique display name, select at least one application and choose a return policy. Approval creates an enabled account and generates its invitation together.
+- **Existing user** shows enrolled devices, the device limit and any current authorization. A warning appears if approval would replace an unused invitation. At the device limit, remove an old device before enrolling another browser.
+
+Check the suggested device name and verify the requester independently. Confirm verification, generate the invitation and send it privately. The recipient can edit the device name during enrollment. Approval alone grants no network access.

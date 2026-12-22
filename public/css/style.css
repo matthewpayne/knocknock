@@ -471,7 +471,7 @@ img.mark {
   margin-top: 8px;
 }
 
-/* Network rule enforcement switch */
+/* Network rule switches share layout but distinguish priority from enforcement. */
 .enforcement {
   display: inline-flex;
   align-items: center;
@@ -500,6 +500,7 @@ img.mark {
   background: white;
 }
 .enforcement input:checked { background: #b43c32; }
+.override-switch input:checked { background: #c45109; }
 .enforcement input:checked::before { transform: translateX(17px); }
 .enforcement input:checked ~ .off,
 .enforcement input:not(:checked) ~ .on { display: none; }

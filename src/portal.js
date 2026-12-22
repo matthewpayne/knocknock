@@ -647,6 +647,43 @@ function recoverAdmin(s, b, ip) {
 
 // #region Management actions
 /**
+ * Validate and update the in-memory account. The caller commits the entire
+ * operation with its audit entry, including any request and invitation changes.
+ */
+function saveUser(s, b, user) {
+  check(!b.id || user, 'Unknown account');
+  const name = text(b.name);
+  check(name && !s.users.some((u) => u.name === name && u.id !== b.id), 'Enter a unique display name');
+  check(['pin', 'tap', 'invite'].includes(b.policy), 'Invalid return policy');
+  const apps = scopes(b.apps);
+  check(
+    apps.every((a) => s.apps.some((x) => x.slug === a)),
+    'Unknown application',
+  );
+  const u = {
+    ...user,
+    id: user?.id || id(),
+    name,
+    email: mail(b.email),
+    policy: b.policy,
+    apps,
+    enabled: b.enabled === true,
+    days: num(b.days, 0, 365),
+    hours: num(b.hours, 0, 720),
+  };
+  if (b.resetPin === true) delete u.pin;
+  if (b.pin) u.pin = seal(pin(b.pin));
+  if (!u.enabled || b.pin || b.resetPin === true || user?.policy !== u.policy) {
+    s.devices = s.devices.filter((d) => d.uid !== u.id);
+    s.invites = s.invites.filter((i) => i.uid !== u.id);
+    delete u.grant;
+  }
+  if (user && JSON.stringify(user.apps) !== JSON.stringify(apps)) delete u.grant;
+  s.users = s.users.filter((x) => x.id !== u.id).concat(u);
+  return u;
+}
+
+/**
  * Dispatch management operations after listener and origin checks.
  * Only setup, sign-in and recovery may proceed without an existing session.
  * Mutations reaching the final audit call are saved with that entry.
@@ -714,11 +751,16 @@ function adminAction(s, b, ip, session, key, res) {
       break;
     }
     case 'removeBlock':
+    case 'setOverride':
     case 'setEnforcement': {
       const list=network.list(),rule=list.find(r=>r.id===b.id);
       check(rule,'Rule not found');
       subject=rule.name;
-      if(action==='setEnforcement'){
+      if(action==='setOverride'){
+        check(typeof b.override==='boolean','Select an override state');
+        rule.override=b.override;
+        subject+=' · '+(rule.override?'Override on':'Override off');
+      } else if(action==='setEnforcement'){
         check(typeof b.monitor==='boolean','Select an enforcement mode');
         rule.monitor=b.monitor;
         subject+=' · '+(rule.monitor?'Monitoring':'Enforced');
@@ -862,40 +904,9 @@ function adminAction(s, b, ip, session, key, res) {
       s.apps = s.apps.filter((a) => a.id !== b.id);
       break;
     }
-    // PIN or return policy changes require fresh device enrollment.
-    case 'user': {
-      check(!b.id || user, 'Unknown account');
-      const name = text(b.name);
-      check(name && !s.users.some((u) => u.name === name && u.id !== b.id), 'Enter a unique display name');
-      check(['pin', 'tap', 'invite'].includes(b.policy), 'Invalid return policy');
-      const apps = scopes(b.apps);
-      check(
-        apps.every((a) => s.apps.some((x) => x.slug === a)),
-        'Unknown application',
-      );
-      const u = {
-        ...user,
-        id: user?.id || id(),
-        name,
-        email: mail(b.email),
-        policy: b.policy,
-        apps,
-        enabled: b.enabled === true,
-        days: num(b.days, 0, 365),
-        hours: num(b.hours, 0, 720),
-      };
-      if (b.resetPin === true) delete u.pin;
-      if (b.pin) u.pin = seal(pin(b.pin));
-      if (!u.enabled || b.pin || b.resetPin === true || user?.policy !== u.policy) {
-        s.devices = s.devices.filter((d) => d.uid !== u.id);
-        s.invites = s.invites.filter((i) => i.uid !== u.id);
-        delete u.grant;
-      }
-      if (user && JSON.stringify(user.apps) !== JSON.stringify(apps)) delete u.grant;
-      s.users = s.users.filter((x) => x.id !== u.id).concat(u);
-      subject = name;
+    case 'user':
+      subject = saveUser(s, b, user).name;
       break;
-    }
     case 'deleteUser':
       check(user);
       s.users = s.users.filter((x) => x.id !== b.id);
@@ -913,17 +924,26 @@ function adminAction(s, b, ip, session, key, res) {
       break;
     }
     // Approval creates an invitation. The requester still has to enroll a browser.
+    case 'approveNew':
     case 'approve':
     case 'invite': {
-      if(action==='approve'){
-        check(b.verified===true&&pending(s).some(r=>r.ref===b.ref),'Verify identity and select a pending request');
-        s.requests=pending(s).filter(r=>r.ref!==b.ref);
-        subject=b.ref+' '+subject;
+      let account = user;
+      let device = '';
+      if (action !== 'invite') {
+        const request = pending(s).find(r => r.ref === b.ref);
+        check(b.verified === true && request, 'Verify identity and select a pending request');
+        if (action === 'approveNew') {
+          check(!b.id, 'Choose a new account');
+          account = saveUser(s, {...b, email: request.email, enabled: true});
+        }
+        device = text(b.device ?? request.device ?? '').slice(0, 50);
+        s.requests = pending(s).filter(r => r.ref !== request.ref);
+        subject = request.ref + ' ' + account?.name;
       }
-      check(user?.enabled, 'Enable this account first');
-      const i = { uid: user.id, id: id(), until: now + day, recoverable: true };
+      check(account?.enabled, 'Enable this account first');
+      const i = { uid: account.id, id: id(), until: now + day, recoverable: true, device };
       const t = invitationToken(i);
-      s.invites = s.invites.filter((i) => i.uid !== user.id && i.until > now);
+      s.invites = s.invites.filter(x => x.uid !== account.id && x.until > now);
       s.invites.push({ ...i, digest: hash(t) });
       result = { invitation: s.url + '/#invite=' + t };
       break;
@@ -1167,7 +1187,15 @@ async function handle(req, res, admin, ip, proxy) {
     const auth = session?.end > Date.now() ? session : null;
     const s = store();
     if (b.action === 'state') {
-      if (!admin) return reply(res, publicInfo(s, key, ip));
+      if (!admin) {
+        const info = publicInfo(s, key, ip);
+        // Only an unexpired invitation holder receives its suggested device name.
+        if (!s.paused && typeof b.invite === 'string' && /^[a-f0-9]{64}$/.test(b.invite)) {
+          const digest = hash(b.invite);
+          info.deviceHint = s.invites.find(i => i.digest === digest && i.until > Date.now())?.device;
+        }
+        return reply(res, info);
+      }
       return reply(res, {
         admin: true,
         setup: !s.admin,
