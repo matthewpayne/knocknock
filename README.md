@@ -2,6 +2,8 @@
 
 [![Test and publish Docker image on main](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml/badge.svg?branch=main)](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml?query=branch%3Amain)
 [![npm audit on main](https://github.com/matthewpayne/knocknock/actions/workflows/dependencies.yml/badge.svg?branch=main)](https://github.com/matthewpayne/knocknock/actions/workflows/dependencies.yml?query=branch%3Amain)
+[![CodeQL](https://github.com/matthewpayne/knocknock/actions/workflows/dynamic/github-code-scanning/codeql/badge.svg)](https://github.com/matthewpayne/knocknock/actions/workflows/dynamic/github-code-scanning/codeql)
+[![Dependabot Updates](https://github.com/matthewpayne/knocknock/actions/workflows/dynamic/dependabot/dependabot-updates/badge.svg)](https://github.com/matthewpayne/knocknock/actions/workflows/dynamic/dependabot/dependabot-updates)
 [![Security policy](https://img.shields.io/badge/Security-policy-2563eb?logo=github)](SECURITY.md)
 [![Get the container on GHCR](https://img.shields.io/badge/GHCR-knocknock-24292f?logo=docker&logoColor=white)](https://github.com/matthewpayne/knocknock/pkgs/container/knocknock)
 ![Linux platforms](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-176b54?logo=linux&logoColor=white)
@@ -9,7 +11,7 @@
 
 **Let trusted people open a temporary path to your self-hosted apps through Traefik.** A family member can authorize their home connection from a phone, then open Jellyfin on a TV that shares the same public IP. The TV needs no extra software. Jellyfin still handles sign-in.
 
-The first badge tracks the main branch’s combined tests, container smoke test and image publication. Follow it for build logs. The npm audit badge tracks the latest dependency check on `main`. It fails on any known npm advisory or check error. Open the run for severity counts and details. The security policy badge links to reporting instructions.
+The first badge tracks the main branch’s combined tests, container smoke test and image publication. Follow it for build logs. The npm audit badge tracks the latest dependency check on `main`. It fails on any known npm advisory or check error. Open the run for severity counts and details. The CodeQL and Dependabot badges show whether their workflows ran successfully. A successful run can still produce security alerts or update requests. The security policy badge links to reporting instructions.
 
 Dependabot checks npm, Docker and GitHub Actions weekly. The separate npm audit runs daily, on pull requests to `main`, on pushes to `main` and on demand. It checks the lockfile and leaves image publishing independent. Application code and container OS packages are outside this check.
 
