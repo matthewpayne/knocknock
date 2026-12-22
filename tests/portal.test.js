@@ -149,7 +149,69 @@ async function test() {
     updates.check = original;
   }
   const id = data.users[0].id;
-  const invitation = (await admin('invite', { id })).invitation;
+  await admin('requestGate',{enabled:true,prompt:'Shared word?',answer:'Blue'});
+  assert.equal((await user('state')).prompt,'Shared word?');
+  await user('request',{email:'new@example.org',answer:'wrong'},400);
+  const {ref}=await user('request',{email:'new@example.org',answer:'blue'});
+  assert.match(ref,/^[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/);
+  assert.equal((await admin('state')).data.requests[0].email,'new@example.org');
+  assert.equal(verify(ip),403);
+  await admin('approve',{id,ref},400);
+  const invitation = (await admin('approve',{id,ref,verified:true})).invitation;
+  assert.equal((await admin('state')).data.requests.length,0);
+  await admin('approve',{id,ref,verified:true},400);
+  assert.equal(verify(ip),403);
+  const block={name:'Test',scope:'',entries:'198.51.100.0/24\n# mobile\n2001:db8::/32'};
+  await admin('block',{...block,entries:'bad'},400);
+  await admin('block',block);
+  const getBlock=async()=> (await admin('state')).data.blocks[0].id;
+  await user('state',{},403);
+  const oldConfig=core.read('config');
+  core.write('config',{...oldConfig,permanent_ips:[ip,'2001:db8::1']});
+  assert.equal(verify(ip),204);
+  assert.equal((await admin('diagnose',{ip,app:'media'})).allowed,true);
+  assert.equal(verify('2001:db8::1'),204);
+  await admin('removeBlock',{id:await getBlock()});
+  await admin('block',{...block,override:true,scope:'app:media'});
+  assert.equal(verify(ip),403);
+  assert.equal(verify(ip,'other'),204);
+  assert.equal((await admin('diagnose',{ip,app:'media'})).allowed,false);
+  await admin('toggleBlock',{id:await getBlock()});
+  assert.equal(verify(ip),204);
+  await admin('removeBlock',{id:await getBlock()});
+  core.write('config',oldConfig);
+  await admin('countryPolicy',{mode:'allow',countries:'CA'},400);
+  // Synthetic Country CSV ZIP with 198.51.100.0/24 (CA) and 2001:db8::/32 (US).
+  const archive=Buffer.from('UEsDBBQAAAAIAOFFll0FbncaWAAAAIMAAAAmAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUxvY2F0aW9ucy1lbi5jc3ZLT83PS8xNjc9M0cnJT07MSY1Pzk9J1UnOzyvJzEvNK0HnghQDuaV5JUWV8ZnF+TB5iABIlstQJzVPx89RxzE3tSgzOVHH2VHHOTEvMSWRywhNJjQYiBwBUEsDBBQAAAAIAOFFll0HTeCkPgAAAEQAAAAlAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUJsb2Nrcy1JUHY0LmNzdstLLSnPL8rWSU/Nz0vMTY3PTNEpSk3PLC5JLUpNiU/OL80rKaqMR8hyGVpa6Jka6hkaGOgZ6BuZ6BjqGAIAUEsDBBQAAAAIAOFFll26IpnBOgAAAEIAAAAlAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUJsb2Nrcy1JUHY2LmNzdstLLSnPL8rWSU/Nz0vMTY3PTNEpSk3PLC5JLUpNiU/OL80rKaqMR8hyGRkYGFqlJFlYWekbG+kAIQBQSwECFAAUAAAACADhRZZdBW53GlgAAACDAAAAJgAAAAAAAAAAAAAAgAEAAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUxvY2F0aW9ucy1lbi5jc3ZQSwECFAAUAAAACADhRZZdB03gpD4AAABEAAAAJQAAAAAAAAAAAAAAgAGcAAAAdGVzdC9HZW9MaXRlMi1Db3VudHJ5LUJsb2Nrcy1JUHY0LmNzdlBLAQIUABQAAAAIAOFFll26IpnBOgAAAEIAAAAlAAAAAAAAAAAAAACAAR0BAAB0ZXN0L0dlb0xpdGUyLUNvdW50cnktQmxvY2tzLUlQdjYuY3N2UEsFBgAAAAADAAMA+gAAAJoBAAAAAA==','base64');
+  const geo=require('../src/geo');
+  const upload=async(cookie,body)=>fetch(url+'/country',{method:'POST',body,headers:{
+    mode:'admin',peer:lan,origin:process.env.ADMIN_ORIGIN,cookie,
+    'x-forwarded-proto':'https','x-knock-ui':'1'}});
+  assert.equal((await upload('',archive)).status,401);
+  assert.equal((await upload(cookies.admin,archive)).status,200);
+  assert.equal((await upload(cookies.admin,Buffer.from('broken'))).status,400);
+  assert.equal(geo.country(ip),'CA');
+  assert.equal(geo.country('2001:db8::abcd'),'US');
+  assert.equal(geo.country(mobile),null);
+  await admin('countryPolicy',{mode:'allow',countries:'CA',unknown:true});
+  const checkIP=async ip=>(await admin('diagnose',{ip,app:'media'})).blocked;
+  assert.equal(await checkIP(ip),false);
+  assert.equal(await checkIP('2001:db8::abcd'),true);
+  assert.equal(await checkIP(mobile),true);
+  await admin('countryPolicy',{mode:'off',countries:''});
+  await admin('geoConfig',{account:'282',secret:'dummy-test-key',automatic:true});
+  const originalFetch=global.fetch;
+  try{
+    global.fetch=async (uri,params)=>{
+      assert.ok(uri.startsWith('https://download.maxmind.com/'));
+      assert.ok(params.headers.Authorization.startsWith('Basic '));
+      return new Response(archive);
+    };
+    await geo.update();
+    assert.equal(geo.status().error,false);
+  } finally {global.fetch=originalFetch;}
+  assert.ok(!JSON.stringify(await admin('state')).includes('dummy-test-key'));
+
   const pending = (await admin('state')).data.invites[0];
   assert.ok(pending.recoverable);
   assert.equal(pending.digest, undefined);

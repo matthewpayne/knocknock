@@ -114,6 +114,8 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
     // Pause overrides every path, including permanent addresses and automation keys.
     if(state.paused) return [403];
     const {users,settings,permanent_ips}=effective();
+    const scope=verify&&match?'app:'+match[1]:'public';
+    if(require('./network').decide(ip,scope,state,now).blocked)return [403];
     if(verify) {
       if(!match||method!=='GET') return [403];
       const active=permanentRules(permanent_ips).matches(ip)||users.some(k=>k.apps.includes(match[1])&&grants.some(g=>g.digest===k.digest&&g.ip===ip&&Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
@@ -144,7 +146,7 @@ function client(peer,allowed,xff) {
 }
 function serve() {
   const portal=require('./portal');
-  initialize();portal.init();
+  initialize();portal.init();require('./geo').start();
   const route=engine(Date.now,portal.allowed,portal.store);
   const proxy=process.env.TRUSTED_PROXY || 'ix-traefik-traefik-1';
   for(const port of [9000,9001,9002]) {

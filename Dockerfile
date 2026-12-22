@@ -5,6 +5,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY src/ ./src/
 COPY public/ ./public/
+COPY LICENSE ./
 COPY licenses/ ./licenses/
 RUN ln -s src/app.js /app/app.js
 

@@ -14,3 +14,9 @@
 !public/index.html
 !scripts/release.js
 !licenses/FLUENT-LICENSE.txt
+
+!src/network.js
+
+!src/geo.js
+
+!LICENSE

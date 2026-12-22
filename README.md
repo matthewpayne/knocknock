@@ -1,19 +1,49 @@
-# knocknock for TrueNAS and Traefik
+# KnockKnock
 
-[![Build and publish](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml/badge.svg)](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml)
-[![Docker image](https://img.shields.io/badge/GHCR-knocknock-blue)](https://github.com/matthewpayne/knocknock/pkgs/container/knocknock)
-![Linux architectures](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-555)
+[![Test and publish Docker image on main](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml/badge.svg?branch=main)](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml?query=branch%3Amain)
+[![Get the container on GHCR](https://img.shields.io/badge/GHCR-knocknock-24292f?logo=docker&logoColor=white)](https://github.com/matthewpayne/knocknock/pkgs/container/knocknock)
+![Linux platforms](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-176b54?logo=linux&logoColor=white)
+[![MIT license](https://img.shields.io/badge/license-MIT-2563eb)](LICENSE)
 
-Start with the [portal setup and upgrade guide](docs/PORTALS.md) for the user launcher, LAN-only administration, and existing installations. One container serves all three ports. No SMTP is required.
+**Let trusted people open a temporary path to your self-hosted apps through Traefik.** A family member can authorize their home connection from a phone, then open Jellyfin on a TV that shares the same public IP. The TV needs no extra software. Jellyfin still handles sign-in.
 
-A household PC sends an HTTPS POST with a unique bearer key. A successful renewal authorizes its source IP for 24 hours. Keep Jellyfin authentication enabled. This experimental project has no independent security audit.
+The first badge tracks the main branch’s combined tests, container smoke test and image publication. Follow it for build logs. The other badges link to the package and license or describe supported platforms. Features described here follow this checkout. Check the installed build before using new controls.
+
+## How access works
+
+1. An administrator assigns applications and sends a single-use invitation privately.
+2. The recipient opens the invitation on a trusted browser and enrolls the device. The default grant lasts 24 hours.
+3. Traefik asks KnockKnock about each new protected HTTP request. An authorized IP can reach the app’s login page. Other addresses receive HTTP 403.
+4. Renew from a remembered browser or automate renewal with the [Windows script](scripts/Renew.ps1) or [API](docs/API.md).
+
+**An IP represents a connection.** Anyone sharing an authorized public address can reach the same sign-in page. Mobile networks, VPNs, shared carrier addresses and IPv6 can change who shares an IP. Keep application logins enabled. This project has no independent security audit.
+
+## Quick start
+
+Use one container, one private persistent volume and an existing Traefik Docker network. No SMTP server or published host ports are required.
+
+1. Start with [compose.yaml](compose.yaml). Set the image tag, data path, proxy name, network and public and LAN-only HTTPS hostnames. Replace both example management subnets with your trusted private LAN range. Ensure UID 568 can write to the data directory.
+2. Follow the [installation guide](docs/INSTALLATION.md) to configure TLS, trusted forwarding and the private Docker network. Keep port 9001 private to Traefik and restrict port 9002 to management clients. Route the user portal to 9000.
+3. Open the LAN admin hostname. Run `cat /data/setup.json` in the container shell and use the single-use key to [complete setup](docs/PORTALS.md). Enable admin MFA.
+4. Add an application with ID `jellyfin`. Attach `knock-jellyfin@docker` to its Traefik router, preserving existing middleware. Use a separate ForwardAuth path and matching ID for each additional app. A launcher tile alone provides no protection.
+5. From an unauthorized network, confirm the protected route returns 403 and the admin site is unreachable. Enroll a test user, verify the observed address and confirm the application still requires login. Close alternate routes and exposed ports.
+
+**Already installed?** Back up the full private data volume and record your image tag before following the [upgrade guide](docs/PORTALS.md). Keep the existing volume.
+
+## Network controls and access requests
+
+- **Access** holds permanent allows. **Network** adds individual blocks and pasted or uploaded IP and CIDR lists. Entries can cover all public routes, just the portal and renewal API, or one application. Use one address or network per line. Lines starting with `#` are comments. Imports default to monitoring.
+- **Precedence** starts with emergency pause. An enforced deny marked **Override permanent allows** wins over a permanent allow. Otherwise permanent allows win, followed by ordinary denies, then temporary grants. A monitor rule never changes access. Blocks leave existing grants stored, so an unexpired grant can work again after a block ends. Existing streams may continue.
+- **Diagnostics** checks an IP and app ID against the current grants, country policy and matching rules without creating a grant. The private admin portal remains independent of these network rules.
+- **Countries** accepts the original [MaxMind GeoLite2 Country CSV ZIP](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) with IPv4, IPv6 and English locations. Upload the ZIP directly or save an account ID and license key, enable daily updates and click **Update now**. Use two-letter codes such as `CA,US`. Start in monitor mode and test unknown locations before enforcing. Protect credentials in `/data/geo-settings.json`. Check update errors and keep data current under MaxMind’s terms. A failed import leaves the previous database installed. Country estimates can be wrong.
+- **Requests** is off by default. Set a prompt and a shared answer to limit spam. Unknown emails enter the same queue. Visitors receive a reference, never an automatic grant. Requests expire after 24 hours. Verify identity independently, create a user if necessary, select the correct account and send the resulting single-use invitation privately. Approval replaces any outstanding invitation for that account. The reference and answer do not prove identity.
 
 ## Guides
 
-- [Install on TrueNAS and connect Traefik](docs/INSTALLATION.md) using the [Compose example](compose.yaml)
-- [Configure storage, permanent IPs and CIDRs](docs/CONFIGURATION.md)
-- [Renew access from Windows](scripts/Renew.ps1) or [use the API](docs/API.md)
+- [Storage, permanent allows and environment overrides](docs/CONFIGURATION.md)
 - [Security precautions](SECURITY.md) and [change history](CHANGELOG.md)
+- [MIT license](LICENSE) for project code. Third-party components and MaxMind data retain their own terms.
+
 
 ## Docker image
 

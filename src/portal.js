@@ -2,6 +2,8 @@
 const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
+const network=require('./network'), geo=require('./geo');
+const pending=s=>(s.requests||[]).filter(r=>r.until>Date.now());
 const updates = require('./updates');
 const OTP = require('otpauth'),
   QR = require('qrcode');
@@ -201,6 +203,7 @@ function publicInfo(s, key, ip) {
   return {
     brand: s.brand,
     ready: !!s.admin,
+    prompt: s.admin && s.requestGate?.enabled ? s.requestGate.prompt : '',
     ip,
     account: u
       ? {
@@ -230,6 +233,8 @@ function adminInfo(s) {
     devices: s.devices.filter((d) => s.users.some((u) => live(s, d, u))).map(({ digest, ...d }) => d),
     invites: s.invites.filter((x) => x.until > Date.now()).map(({ digest, ...x }) => x),
     audit: s.audit,
+    blocks:network.list(), geo:geo.status(), countryPolicy:s.countryPolicy,
+    requests:pending(s), requestGate:{enabled:s.requestGate?.enabled,prompt:s.requestGate?.prompt},
     settings: c.settings,
     ips: c.permanent_ips,
     effective: current.settings,
@@ -348,6 +353,58 @@ function adminAction(s, b, ip, session, key, res) {
   let result = {},
     subject = user?.name || '';
   switch (action) {
+    case 'block': {
+      const entries=[...new Set(text(b.entries,600000).replace(/#[^\n]*/g,'').split(/[\s,]+/).filter(Boolean))];
+      const name=text(b.name), scope=text(b.scope,52);
+      check(name && entries.length && entries.length<=20000,'Provide a reason and 1 to 20,000 addresses or CIDRs.');
+      check(!scope || scope==='public'||(scope.startsWith('app:')&&valid(scope.slice(4))));
+      const until=b.hours?now+num(b.hours,1,87600)*3600000:null;
+      const list=network.list();
+      check(list.length<200 && list.reduce((n,x)=>n+x.entries.length,0)+entries.length<=50000,'List capacity reached');
+      try {permanentRules(entries);} catch {check(false,'Invalid IP or CIDR. No changes made.');}
+      network.save([...list,{id:id(),name,scope,until,entries,override:b.override===true,monitor:b.monitor===true}]);
+      subject=name;
+      break;
+    }
+    case 'removeBlock':
+    case 'toggleBlock': {
+      const list=network.list(),rule=list.find(r=>r.id===b.id);
+      check(rule,'Rule not found');
+      subject=rule.name;
+      if(action==='toggleBlock')rule.monitor=!rule.monitor;
+      network.save(list.filter(r=>action!=='removeBlock'||r!==rule));
+      break;
+    }
+    case 'diagnose':
+      check(require('node:net').isIP(b.ip)&&!b.ip.includes('%')&&valid(b.app),'Enter a valid IP and application ID');
+      return network.diagnose(b.ip,b.app,s);
+    case 'geoConfig': {
+      check(!geo.status().busy,'Update in progress');
+      const old=read('geo-settings',{});
+      const account=text(b.account,20),secret=text(b.secret,160)||old.secret;
+      check(!b.automatic||(/^\d+$/.test(account)&&secret),'Enter a MaxMind account and key');
+      write('geo-settings',{...old,account,secret,automatic:b.automatic===true});
+      break;
+    }
+    case 'countryPolicy': {
+      const countries=[...new Set(text(b.countries,1500).toUpperCase().split(/[\s,]+/).filter(Boolean))];
+      check(['off','allow','deny'].includes(b.mode)&&countries.every(x=>/^[A-Z]{2}$/.test(x)),'Use two-letter country codes');
+      check(b.mode==='off'||(countries.length&&geo.status().build),'Install a database and choose countries first');
+      s.countryPolicy={countries,mode:b.mode,override:b.override===true,monitor:b.monitor===true,unknown:b.unknown===true};
+      break;
+    }
+    case 'requestGate': {
+      const prompt=text(b.prompt,120),answer=text(b.answer,80).toLowerCase();
+      const saved=answer?seal(answer):s.requestGate?.answer;
+      check(!b.enabled||(prompt&&saved),'Choose a prompt and answer');
+      s.requestGate={enabled:b.enabled===true,prompt,answer:saved};
+      break;
+    }
+    case 'reject':
+      check(pending(s).some(r=>r.ref===b.id),'Request expired');
+      s.requests=pending(s).filter(r=>r.ref!==b.id);
+      subject=b.id;
+      break;
     case 'pause':
       s.paused = true;
       break;
@@ -499,7 +556,13 @@ function adminAction(s, b, ip, session, key, res) {
       removeDevice(s, d);
       break;
     }
+    case 'approve':
     case 'invite': {
+      if(action==='approve'){
+        check(b.verified===true&&pending(s).some(r=>r.ref===b.ref),'Verify identity and select a pending request');
+        s.requests=pending(s).filter(r=>r.ref!==b.ref);
+        subject=b.ref+' '+subject;
+      }
       check(user?.enabled, 'Enable this account first');
       const i = { uid: user.id, id: id(), until: now + day, recoverable: true };
       const t = invitationToken(i);
@@ -557,6 +620,19 @@ function publicAction(s, b, ip, key, res) {
   let d = s.devices.find((x) => x.digest === key);
   let u = d && s.users.find((x) => x.enabled && live(s, d, x));
   let t;
+  if(b.action==='request'){
+    check(!s.paused&&s.admin&&s.requestGate?.enabled,'Requests unavailable',403);
+    throttle('request:'+ip,5);
+    throttle('requests:global',60,minute);
+    const email=mail(b.email).toLowerCase();
+    check(email&&same(text(b.answer,80).toLowerCase(),s.requestGate.answer),'Check email and answer');
+    const queue=pending(s);
+    check(queue.length<200,'Queue full. Try later.',429);
+    const ref=crypto.randomBytes(6).toString('hex').toUpperCase().replace(/(.{4})(.{4})/,'$1-$2-');
+    s.requests=[{ref,email,ip,device:text(b.device||''),message:text(b.message||'',240),at:now,until:now+day},...queue];
+    write('portal',s);
+    return {ref};
+  }
   if (b.action === 'forget') {
     if (d) {
       removeDevice(s, d);
@@ -657,6 +733,7 @@ async function handle(req, res, admin, ip) {
       'Check portal HTTPS origin',
       403,
     );
+    if(!admin)check(!network.decide(ip,'public',store()).blocked,'Forbidden',403);
     const symbol = /^\/fluent\/([a-z0-9_]+)\.svg$/.exec(req.url);
     if (req.method === 'GET' && symbol && fluent.has(symbol[1])) {
       res.setHeader('Content-Type', 'image/svg+xml');
@@ -667,6 +744,17 @@ async function handle(req, res, admin, ip) {
     if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
       res.setHeader('Content-Type', file[1]);
       return res.end(fs.readFileSync(path.join(__dirname, file[0])));
+    }
+    if(admin && req.url==='/country' && req.method==='POST'){
+      const cookie=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName(true)+'='));
+      check(sessions.get(hash(cookie?.split('=')[1]||''))?.end>Date.now() &&
+        req.headers.origin===host && req.headers['x-knock-ui']==='1','Sign in again',401);
+      const parts=[];let size=0;
+      for await(const c of req){size+=c.length;check(size<=16000000,'File too large',413);parts.push(c);}
+      check(!geo.status().busy,'Update in progress');
+      try{await geo.install(Buffer.concat(parts));}catch{check(false,'Choose a valid GeoLite2 Country CSV ZIP file');}
+      log(store(),'geoUpload',ip);
+      return reply(res,{});
     }
     check(req.url === '/portal' && req.method === 'POST', 'Not found', 404);
     check(
@@ -708,6 +796,12 @@ async function handle(req, res, admin, ip) {
       });
     }
     if (!admin) return reply(res, publicAction(s, b, ip, key, res));
+    if(b.action==='geoUpdate'){
+      check(auth,'Sign in again',401);
+      try{await geo.update(true);}catch{check(false,'Update failed. Check credentials, connectivity or pending updates.');}
+      log(store(),'geoUpdate',ip);
+      return reply(res,{});
+    }
     if (b.action === 'iconCatalog') {
       check(auth, 'Sign in again', 401);
       return reply(res, { names: [...fluent].sort() });

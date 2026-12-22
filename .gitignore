@@ -40,3 +40,9 @@
 !/docs/screenshots/.gitkeep
 !/public/images/
 !/public/images/.gitkeep
+
+!/src/network.js
+
+!/src/geo.js
+
+!/LICENSE
