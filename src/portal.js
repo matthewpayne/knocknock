@@ -62,7 +62,7 @@ function webAsset(url, res, b) {
   if (url === '/') {
     const safe = title.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     return send('text/html; charset=utf-8', html.replace('content="#12765b"', () => 'content="' + colour + '"')
-      .replace('<title>knocknock</title>', () => '<title>' + safe + '</title>'));
+      .replace('<title>Knocknock</title>', () => '<title>' + safe + '</title>'));
   }
   if (url === '/robots.txt') return send('text/plain; charset=utf-8', 'User-agent: *\nAllow: /\n');
   if (url === '/manifest.webmanifest') return send('application/manifest+json', JSON.stringify({
@@ -184,7 +184,7 @@ function store() {
   const s = read('portal');
   if (!s || s.version !== 1 || !Array.isArray(s.users) || !Array.isArray(s.devices) || !Array.isArray(s.apps))
     throw Error('Invalid portal data');
-  if (s.brand?.title === 'KnockKnock') s.brand.title = 'knocknock';
+  if (s.brand && !s.brand.titleExplicit && ['knocknock', 'KnockKnock'].includes(s.brand.title)) s.brand.title = 'Knocknock';
   return s;
 }
 // A per-installation secret lets an administrator reconstruct a pending link
@@ -214,7 +214,7 @@ function init() {
       version: 1,
       admin: null,
       brand: {
-        title: 'knocknock',
+        title: 'Knocknock',
         message: 'Secure access to your applications',
         accent: '#12765b',
         theme: 'light',
@@ -374,7 +374,8 @@ function settings(s, b) {
     'Check appearance',
   );
   s.brand = {
-    title: text(a.title, 60) || 'knocknock',
+    title: text(a.title, 60) || 'Knocknock',
+    titleExplicit: true,
     pageTitle: text(a.pageTitle ?? '', 100),
     message: text(a.message, 180),
     footer: text(a.footer, 160),
@@ -386,7 +387,47 @@ function settings(s, b) {
     background: asset(a.background),
   };
 }
+// The console writes a separate record so it cannot overwrite concurrent portal changes.
+// Changing credentials also invalidates outstanding keys, even if cleanup fails.
+function recoveryDigest(admin, value, expires, resetMfa) {
+  return hash(JSON.stringify([admin.name, admin.password, admin.secret || '', value, expires, resetMfa]));
+}
+function issueRecovery(resetMfa = false) {
+  const { admin } = store();
+  check(admin?.password, 'Complete initial setup before requesting recovery.');
+  const value = token();
+  const expires = Date.now() + 10 * minute;
+  write('admin-recovery', { expires, resetMfa, digest: recoveryDigest(admin, value, expires, resetMfa) });
+  return value;
+}
+function recoverAdmin(s, b, ip) {
+  throttle('recovery:' + ip, 8);
+  const record = read('admin-recovery');
+  const now = Date.now();
+  const value = text(b.recoveryKey, 64);
+  check(s.admin && record && /^[a-f0-9]{64}$/.test(value) &&
+    Number.isSafeInteger(record.expires) && record.expires > now && record.expires <= now + 10 * minute &&
+    typeof record.resetMfa === 'boolean' && /^[a-f0-9]{64}$/.test(record.digest) &&
+    crypto.timingSafeEqual(Buffer.from(record.digest), Buffer.from(
+      recoveryDigest(s.admin, value, record.expires, record.resetMfa))),
+    'Invalid or expired recovery key', 403);
+  check(b.password === b.confirmPassword, 'Passwords must match');
+  s.admin.password = password(b.password);
+  if (record.resetMfa) {
+    delete s.admin.secret;
+    delete s.admin.last;
+  }
+  log(s, record.resetMfa ? 'adminPasswordAndMfaReset' : 'adminPasswordReset', ip, s.admin.name);
+  sessions.clear();
+  attempts.delete('admin:' + ip);
+  attempts.delete('admin-total');
+  attempts.delete('recovery:' + ip);
+  try { fs.rmSync(path.join(dir, 'admin-recovery.json'), { force: true }); }
+  catch { console.warn('Unable to remove spent recovery record'); }
+  return { username: s.admin.name, resetMfa: record.resetMfa };
+}
 function adminAction(s, b, ip, session, key, res) {
+  if (b.action === 'recoverAdmin') return recoverAdmin(s, b, ip);
   const now = Date.now(),
     action = b.action;
   if (action === 'setup' || action === 'login') {
@@ -924,4 +965,4 @@ async function handle(req, res, admin, ip) {
     reply(res, { error });
   }
 }
-module.exports = { securityHeaders, init, handle, allowed, hasGrant, store };
+module.exports = { issueRecovery, securityHeaders, init, handle, allowed, hasGrant, store };

@@ -129,7 +129,7 @@ const mail = (email, subject, body, label) =>
   '">' +
   esc(label) +
   '</a>';
-const fallback = { title: 'knocknock', accent: '#12765b', theme: 'light' };
+const fallback = { title: 'Knocknock', accent: '#12765b', theme: 'light' };
 const paletteLabels = {
   soft: 'Page and inputs', paper: 'Cards and tiles', ink: 'Main text',
   mute: 'Secondary text', line: 'Borders', accent: 'Icons and highlights', button: 'Primary buttons', chrome: 'Browser theme',
@@ -413,7 +413,7 @@ function adminGate(s) {
   if (s.setup) {
     gate(
       fallback,
-      '<h1>Set up knocknock</h1><p>Use the one-time setup key from the container shell. You can change these settings later.</p><pre>cat /data/setup.json</pre>' +
+      '<h1>Set up Knocknock</h1><p>Use the one-time setup key from the container shell. You can change these settings later.</p><pre>cat /data/setup.json</pre>' +
         form(
           'setup',
           '<fieldset><legend>1 · Administrator</legend>' +
@@ -434,7 +434,16 @@ function adminGate(s) {
           'login',
           field('Administrator name', 'username', '', 'text', 'required') + password('Password') + code(),
           'Sign in',
-        ),
+        ) +
+        '<details><summary>Recover administrator access</summary>' +
+        '<p>Generate a single-use key in the container shell. It expires in 10 minutes.</p>' +
+        '<pre>node /app/app.js reset-admin</pre>' +
+        '<p>Only if you lost your authenticator, add <code>--reset-mfa</code> to that command. This also removes MFA when you save the password.</p>' +
+        form('recoverAdmin',
+          field('Recovery key', 'recoveryKey', '', 'password', 'required autocomplete="off" maxlength="64"') +
+          password('New password (14–128 characters)', 'password', 'required autocomplete="new-password"') +
+          password('Confirm new password', 'confirmPassword', 'required autocomplete="new-password"'),
+          'Reset password') + '</details>',
     );
 }
 const tabs = ['Overview', 'Users', 'Apps', 'Devices', 'API keys', 'Access', 'Requests', 'Settings', 'Audit'];
@@ -519,7 +528,7 @@ function buildPanel(build) {
   const ref = build.revision?.slice(0, 8) || 'Local build';
   return section(
     'System information',
-    '<div class="row"><div><strong>knocknock ' +
+    '<div class="row"><div><strong>Knocknock ' +
       esc(build.version) +
       '</strong><br><small>' +
       esc(
@@ -1048,6 +1057,20 @@ document.addEventListener('submit', async (e) => {
       b.entries+='\n'+await fd.get('file').text();
     }
     if (action === 'app') b.icon = f.picked;
+    if (action === 'recoverAdmin') {
+      if (b.password !== b.confirmPassword) throw Error('Passwords must match');
+      const result = await api(action, b);
+      f.reset();
+      f.closest('details').open = false;
+      const login = root.querySelector('form[data-action="login"]');
+      login.reset();
+      login.elements.username.value = result.username;
+      login.elements.password.focus();
+      modal('Password reset', blank(result.resetMfa
+        ? 'Sign in with the new password, then re-enable MFA in Settings → Authenticator.'
+        : 'Sign in with the new password and your authenticator code if enabled.'));
+      return;
+    }
     if (action === 'diagnose') {
       b.ip = b.ip.trim();
       if (b.app === '?') b.app = b.customApp.trim();
@@ -1110,7 +1133,7 @@ document.addEventListener('click', async (e) => {
       return await saveIcon(new Blob([bytes], {type: prefix.slice(5, -7)}));
     }
     if (op === 'defaultIcon') {
-      if (!confirm('Replace the custom icon with the KnockKnock icon?')) return;
+      if (!confirm('Replace the custom icon with the Knocknock icon?')) return;
       await api(op);
       return location.reload();
     }
@@ -1166,7 +1189,7 @@ document.addEventListener('click', async (e) => {
     if (op === 'pause' || op === 'resume') {
       const question =
         op === 'pause'
-          ? 'Block new requests to every knocknock-protected app, including permanent IPs and API renewals? Existing streams may continue. Administration stays available.'
+          ? 'Block new requests to every Knocknock-protected app, including permanent IPs and API renewals? Existing streams may continue. Administration stays available.'
           : 'Resume access for permanent IPs and all unexpired grants?';
       if (!confirm(question)) return;
       await api(op);

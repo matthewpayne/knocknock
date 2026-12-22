@@ -30,6 +30,47 @@ Use one container, one private persistent volume and an existing Traefik Docker 
 
 **Already installed?** Back up the full private data volume and record your image tag before following the [upgrade guide](docs/PORTALS.md). Keep the existing volume.
 
+## Change or reset administrator credentials
+
+**If you can sign in**, open **Settings → Credentials**. Enter the username you want to keep, your current password and a new password of 14–128 characters. Enter a fresh authenticator code if MFA is enabled. Select **Save credentials**. This signs out other admin sessions. Leave the new password blank to change only the username.
+
+**If you forgot your username**, check the `admin.name` field in `/data/portal.json`. The password is a salted scrypt hash. You cannot read back the original password. The file also contains the MFA secret when enabled. Keep the file and all backups private.
+
+### Locked out or lost your authenticator?
+
+There is no email reset. Both methods require trusted access to the server. Keep the admin hostname LAN-only and back up the private data volume first.
+
+#### Option 1 — Console recovery key (recommended)
+
+Use this while Knocknock is running. It preserves the admin username, application settings, branding, users, devices and grants. Only the server console can issue a key.
+
+1. Open the running Knocknock container shell in TrueNAS Apps. Run the following command as the normal container user, using the existing data volume.
+
+   ```sh
+   node /app/app.js reset-admin
+   ```
+
+   From the Docker Compose host, the equivalent command is `docker compose exec knock node /app/app.js reset-admin`.
+
+   **Lost your authenticator too?** Use `node /app/app.js reset-admin --reset-mfa` instead. From the Compose host, use `docker compose exec knock node /app/app.js reset-admin --reset-mfa`. This removes admin MFA only when the key is redeemed. The normal command keeps MFA enabled.
+
+2. Copy the 64-character key from the private console. It expires after **10 minutes**. Generating another key replaces it. Keep the key out of URLs, logs, screenshots and support messages. Issuing a key alone does not change the password or sign anyone out.
+3. Open the LAN admin sign-in page in a private browser window. Expand **Recover administrator access**, paste the key, enter the new password twice (14–128 characters) and select **Reset password**.
+4. Sign in again with the existing username and new password. Use your authenticator if it was retained. If you cleared MFA, enroll it again immediately in **Settings → Authenticator**.
+
+A successful reset invalidates all admin sessions, consumes the key and records the reset in **Audit**. The service stores a digest and expiry in `/data/admin-recovery.json`, never the plaintext key. If the key expires, run the command again. If you see no recovery form, verify your running image includes this feature.
+
+#### Option 2 — Offline setup recovery
+
+Use this fallback for an older installation or if console recovery is unavailable. It clears the administrator account and MFA enrollment and reopens setup. It preserves users, apps, device records and existing grants, but you must re-enter portal settings.
+
+1. Keep the admin hostname restricted to your trusted management network. Stop Knocknock in TrueNAS Apps or run `docker compose stop knock` from the directory containing the supplied Compose file. Stop every instance sharing the volume.
+2. Back up or snapshot the **entire volume mounted at `/data`**. In TrueNAS, check the app’s storage configuration for the actual dataset or ixVolume. The Compose example uses `/mnt/POOL/knockknock/data` as a placeholder. Record your portal URL, device defaults and branding. Setup writes those settings again.
+3. With the app stopped, use a trusted local JSON editor on the mounted volume to set only the top-level `admin` value in `portal.json` to JSON `null`. Replace the whole admin object, leaving the key and surrounding fields intact. Preserve file ownership and permissions. **Do not delete `portal.json` or replace the volume.** If `setup.json` already exists, move it outside the volume into the private backup so a fresh key is generated.
+4. Start the same app with its original volume. In the container shell run `cat /data/setup.json`. For Compose, run `docker compose exec knock cat /data/setup.json`. Copy only the `key` value and keep it private.
+5. Open the LAN admin hostname, complete setup with the fresh key and a new password, then re-enroll MFA under **Settings → Authenticator**. Check the portal URL, device limits, theme and logo. Setup removes the key file on success.
+6. Verify sign-in in a private browser window before closing your current session. Check your users and apps. If the portal fails to start or the data looks wrong, stop the app and restore the complete backup before retrying.
+
 ## Network controls and access requests
 
 - **Access** groups permanent allows, network denies and country rules. Edit a deny rule to change addresses, scope, duration or priority. The switch shows the current mode. **Enforced** blocks matching traffic and **Monitoring** only reports matches in diagnostics. Entries can cover all public routes, just the portal and renewal API, or one application. Use one address or network per line. Lines starting with `#` are comments. Imports default to monitoring.

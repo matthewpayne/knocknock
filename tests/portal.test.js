@@ -64,10 +64,13 @@ async function test() {
   await admin('state', {}, 403, { origin: publicOrigin });
   assert.equal((await admin('state')).setup, true);
   const initial = core.read('portal');
-  assert.equal(initial.brand.title, 'knocknock');
+  assert.equal(initial.brand.title, 'Knocknock');
+  initial.brand.title = 'knocknock';
+  core.write('portal', initial);
+  assert.equal((await user('state')).brand.title, 'Knocknock');
   initial.brand.title = 'KnockKnock';
   core.write('portal', initial);
-  assert.equal((await user('state')).brand.title, 'knocknock');
+  assert.equal((await user('state')).brand.title, 'Knocknock');
   const password = crypto.randomBytes(22).toString('hex');
   const settings = {
     url: publicOrigin,
@@ -84,6 +87,8 @@ async function test() {
   };
   await admin('setup', { ...settings, username: 'test', password, setup: core.read('setup').key });
   assert.equal((await user('state')).brand.title, 'Demo');
+  await admin('settings', { ...settings, brand: { ...settings.brand, title: 'knocknock' } });
+  assert.equal((await user('state')).brand.title, 'knocknock');
   assert.ok(!fs.existsSync(dir + '/setup.json'));
   await admin('setup', { ...settings, username: 'test', password, setup: 'invalid' }, 403);
   await admin('settings', { ...settings, brand: { ...settings.brand, pageTitle: ' KnockKnock ' } });
@@ -368,7 +373,67 @@ async function test() {
   await admin('login', { username: 'test', password, code });
   await admin('logout');
   await admin('login', { username: 'test', password, code }, 401);
+  await recoveryTests(password, otp);
   console.log('Portal checks passed');
+}
+async function recoveryTests(original, otp) {
+  const issue = (...args) => require('node:child_process').execFileSync(
+    process.execPath, [require.resolve('../src/app'), 'reset-admin', ...args],
+    { encoding: 'utf8', stdio: ['ignore','pipe','pipe'] },
+  ).trim();
+  const next = crypto.randomBytes(22).toString('hex');
+  const params = recoveryKey => ({recoveryKey, password: next, confirmPassword: next});
+  const before = portal.store();
+  const grants = core.read('authorizations');
+  const old = issue('--reset-mfa');
+  const key = issue();
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(core.read('admin-recovery')).includes(key));
+  await admin('recoverAdmin',params(old),403);
+  await user('recoverAdmin',params(key),403);
+  await endpoint('admin',ip)('recoverAdmin',params(key),403);
+  const time = Date.now;
+  try {
+    Date.now = () => time() + 11 * 60000;
+    await admin('recoverAdmin',params(key),403);
+  } finally { Date.now = time; }
+  await admin('recoverAdmin',{...params(key),confirmPassword:'mismatch'},400);
+  assert.deepEqual(portal.store(),before);
+  const result = await admin('recoverAdmin',params(key));
+  assert.deepEqual(result,{username:'test',resetMfa:false});
+  assert.equal(portal.store().admin.secret,otp.secret.base32);
+  assert.equal(core.read('admin-recovery'),undefined);
+  assert.ok(!JSON.stringify(portal.store()).includes(key));
+  await admin('recoverAdmin',params(key),403);
+  await admin('login',{username:'test',password:original},401);
+  await admin('login',{username:'test',password:next},400);
+  await admin('login',{username:'test',password:next,code:otp.generate({timestamp:Date.now()+30000})});
+  const resetKey = issue('--reset-mfa');
+  assert.ok((await admin('state')).data);
+  const lockedOut = endpoint('admin',lan,'recovery');
+  const newPassword = crypto.randomBytes(24).toString('hex');
+  await lockedOut('recoverAdmin',{recoveryKey:resetKey,password:newPassword,confirmPassword:newPassword});
+  assert.equal((await admin('state')).data,null);
+  assert.equal((await lockedOut('state')).data,null);
+  await lockedOut('login',{username:'test',password:newPassword});
+  const after = portal.store();
+  assert.equal(after.admin.secret,undefined);
+  assert.equal(after.admin.last,undefined);
+  for(const field of Object.keys(before).filter(k=>!['admin','audit'].includes(k)))
+    assert.deepEqual(after[field],before[field],field);
+  assert.equal(after.audit[1].event,'adminPasswordAndMfaReset');
+  assert.equal(after.audit[3].event,'adminPasswordReset');
+  assert.deepEqual(core.read('authorizations'),grants);
+
+  // Offline fallback reopens the wizard without discarding users or apps.
+  after.admin=null;
+  core.write('portal',after);
+  portal.init();
+  assert.equal((await admin('state')).setup,true);
+  await admin('setup',{...after,username:'restored',password:newPassword,setup:core.read('setup').key});
+  assert.equal(core.read('setup'),undefined);
+  assert.deepEqual(portal.store().users,before.users);
+  assert.deepEqual(portal.store().apps,before.apps);
 }
 server.listen(0, '127.0.0.1', async () => {
   url = 'http://127.0.0.1:' + server.address().port;

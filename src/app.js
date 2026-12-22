@@ -178,6 +178,19 @@ module.exports={engine,hash,write,client,read,initialize,effective,manage,dir,va
 if(require.main===module) {
   const [op,name,...apps]=process.argv.slice(2);
   if(!op) serve();
+  else if(op==='reset-admin') {
+    try {
+      if (apps.length || (name !== undefined && name !== '--reset-mfa'))
+        throw Error('Usage: node /app/app.js reset-admin [--reset-mfa]');
+      const recovery = require('./portal').issueRecovery(name === '--reset-mfa');
+      console.error('Single-use admin recovery key. Expires in 10 minutes. Keep it private.');
+      console.error(name ? 'Redeeming this key also removes administrator MFA.' : 'Administrator MFA is preserved.');
+      console.log(recovery);
+    } catch (err) {
+      console.error(err.status ? err.message : 'Cannot issue recovery key. Check command arguments, data volume and permissions.');
+      process.exitCode = 1;
+    }
+  }
   else if(op==='health') {
     const ports=[9000,9001,9002];
     Promise.all(ports.map(port=>fetch('http://127.0.0.1:'+port+'/health',{signal:AbortSignal.timeout(3000)})))
