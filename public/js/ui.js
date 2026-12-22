@@ -234,9 +234,9 @@ function style(b) {
   const dark = b.theme === 'dark' || (b.theme === 'auto' && browserTheme?.matches);
   e.classList.toggle('dark', !!dark);
   const mode = dark ? 'dark' : 'light';
-  // Keep custom low-contrast colours out of the administration controls.
-  paint(e, colours(current.admin ? { accent: b.accent } : b, mode));
-  if (!current.admin) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colours(b, mode).chrome);
+  const palette = colours(b, mode);
+  paint(e, palette);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', palette.chrome);
   document.body.style.background =
     b.background && !current.admin
       ? 'linear-gradient(#10282866,#10282888),url(' + b.background + ') center/cover fixed'
@@ -428,7 +428,7 @@ function adminGate(s) {
     );
   } else
     gate(
-      fallback,
+      s.brand || fallback,
       '<h1>Administrator sign-in</h1><p>Private network only</p>' +
         form(
           'login',
@@ -604,6 +604,38 @@ function blockEditor(d, op, id) {
       toggle('Override permanent allows', 'override', rule?.override) +
       enforcement(rule ? !rule.monitor : !bulk, 'deny rule'), 'Save rule', rule?.id || ''));
 }
+let settingsPage = 'Appearance';
+function diagnosticForm(d) {
+  const options = (d.diagnosticApps || d.apps).map(a =>
+    '<option value="' + esc(a.slug) + '">' + esc(a.name === a.slug ? a.slug : a.name + ' · ' + a.slug) + '</option>').join('');
+  return section('Network diagnostics', blank('Any checks all configured applications and assigned API scopes. It does not grant access.') +
+    form('diagnose', grid(field('IP address', 'ip', '', 'text', 'required'),
+      '<label>Application<select name="app"><option value="*">Any</option>' + options +
+      '<option value="?">Other application ID…</option></select></label>') +
+      '<div hidden>' + field('Application ID', 'customApp', '', 'text', 'maxlength="48"') + '</div>', 'Run diagnostics'));
+}
+function diagnosticResults(ip, result) {
+  const apps = result.results || [result];
+  const allowed = apps.filter(a => a.allowed);
+  const denied = apps.filter(a => !a.allowed);
+  function application(a) {
+    const details = [];
+    if (a.paused) details.push('Emergency pause');
+    if (a.permanent) details.push('Permanent IP allow');
+    if (a.users.length) details.push('Portal users · ' + a.users.join(', '));
+    if (a.keys.length) details.push('API keys · ' + a.keys.join(', '));
+    if (!a.permanent && !a.users.length && !a.keys.length) details.push('No active grant');
+    for (const rule of a.reasons) details.push(rule.name + ' · ' + rule.result);
+    return row(a.name === a.slug ? a.slug : a.name + ' · ' + a.slug, details.join(' / '));
+  }
+  const list = (title, items) => '<h3>' + title + ' (' + items.length + ')</h3>' +
+    (items.map(application).join('') || blank('None'));
+  modal(result.results ? 'Application access' : result.allowed ? 'Allowed' : 'Denied',
+    row(ip, result.country || 'Country unknown') +
+    (apps.length ? list('Allowed', allowed) + list('Denied', denied) +
+      blank('Names show active grants for this IP. A shared IP cannot identify the person making a request.') :
+      blank('No configured applications. Add one in Apps or enter an application ID.')));
+}
 function panel(d) {
   const user = (uid) => d.users.find((x) => x.id === uid)?.name || 'Unknown';
   const active = d.users.filter(
@@ -649,10 +681,7 @@ function panel(d) {
     case 'Requests':
       return section('Pending review',blank('Requests expire after 24 hours. Verify the requester independently. For a new contact, create a user first.')+
         (d.requests.map(q=>row(q.ref+' · '+q.email,[d.users.some(u=>u.email?.toLowerCase()===q.email)?'Email on file':'Unknown email',q.ip,when(q.at),q.device,q.message,...(q.related||[]).map(x=>x.ref+" · "+x.ip)].filter(Boolean).join(' · '),
-          btn('Review','review',q.ref)+btn('Reject','reject',q.ref,'danger'))).join('')||blank('No pending requests.')))+
-        section('Request form',form('requestGate',toggle('Accept requests, including unknown addresses','enabled',d.requestGate.enabled)+
-          field('Challenge shown to visitors','prompt',d.requestGate.prompt||'What is our shared word?')+
-          field('Answer (blank keeps current answer)','answer','','password','autocomplete="new-password"'),'Save form'));
+          btn('Review','review',q.ref)+btn('Reject','reject',q.ref,'danger'))).join('')||blank('No pending requests.')));
     case 'Users':
       return (
         section(
@@ -780,15 +809,8 @@ function panel(d) {
     }
     case 'Settings': {
       const g = d.geo;
-      return (
-        section('Network diagnostics',form('diagnose',grid(field('IP address','ip','','text','required'),
-        field('Application ID','app',d.apps[0]?.slug||'jellyfin','text','required')),'Run diagnostics'))+
-        section('Country database · GeoLite2',row(g.build?'Database installed '+when(g.build):'No database installed',
-        (g.error?'Update failed · ':'')+'Last attempt '+when(g.last),btn('Update now','geoUpdate'))+
-        form('geoConfig',grid(field('MaxMind account ID','account',g.account),field('License key (blank keeps saved key)','secret','','password','autocomplete="new-password"'))+
-          toggle('Check for a new database daily','automatic',g.automatic),'Save credentials')+
-        form('uploadGeo','<label>GeoLite2 Country CSV ZIP<input required type="file" name="database" accept=".zip"></label>','Install database'))+
-        section(
+      const pages = {
+        'Appearance': section(
           'Appearance and enrollment',
           form(
             'settings',
@@ -805,14 +827,23 @@ function panel(d) {
               '<p>PNG, JPEG or WebP up to 250 KB. Update router and DNS separately for URL changes.</p>',
             'Save portal settings',
           ),
-        ) +
-        section(
+        ),
+        'Icons': section(
           'Browser and home screen icon',
           '<div class="row"><img class="mark" alt="Current icon" src="/icon-192.png">' +
           (d.brand.logo ? btn('Use saved portal logo','useLogo') : '') + btn('Restore default icon','defaultIcon') + '</div>' +
           form('saveIcons', '<label>PNG, JPEG or WebP (512 px recommended)<input type="file" name="iconFile" accept="image/png,image/jpeg,image/webp" required></label>', 'Save icon'),
-        ) +
-        section(
+        ),
+        'Request form': section('Request form',form('requestGate',toggle('Accept requests, including unknown addresses','enabled',d.requestGate.enabled)+
+          field('Challenge shown to visitors','prompt',d.requestGate.prompt||'What is our shared word?')+
+          field('Answer (blank keeps current answer)','answer','','password','autocomplete="new-password"'),'Save form')),
+        'Network diagnostics': diagnosticForm(d),
+        'Country database': section('Country database · GeoLite2',row(g.build?'Database installed '+when(g.build):'No database installed',
+        (g.error?'Update failed · ':'')+'Last attempt '+when(g.last),btn('Update now','geoUpdate'))+
+        form('geoConfig',grid(field('MaxMind account ID','account',g.account),field('License key (blank keeps saved key)','secret','','password','autocomplete="new-password"'))+
+          toggle('Check for a new database daily','automatic',g.automatic),'Save credentials')+
+        form('uploadGeo','<label>GeoLite2 Country CSV ZIP<input required type="file" name="database" accept=".zip"></label>','Install database')),
+        'Credentials': section(
           'Administrator credentials',
           form(
             'credentials',
@@ -822,14 +853,18 @@ function panel(d) {
               (d.mfa ? code(true) + toggle('Disable authenticator', 'disable', false) : ''),
             'Save credentials',
           ),
-        ) +
-        (d.mfa
+        ),
+        'Authenticator': (d.mfa
           ? section('Authenticator enabled', blank('An authenticator code is required at sign-in.'))
           : section(
               'Optional authenticator',
               form('mfaStart', password('Current password', 'current'), 'Show setup QR code'),
-            ))
-      );
+            )),
+      };
+      return '<nav class="settings-menu" aria-label="Settings sections">' +
+        Object.keys(pages).map(label => btn(label, 'settingPage', label, label === settingsPage ? 'active' : '')).join('') +
+        '</nav>' + Object.entries(pages).map(([label, content]) =>
+          '<div data-setting="' + label + '"' + (label === settingsPage ? '' : ' hidden') + '>' + content + '</div>').join('');
     }
     case 'Audit':
       return section('Activity · last 200 events', audit(200));
@@ -890,6 +925,19 @@ async function refresh() {
     else adminGate(current);
   } else portal(current);
 }
+// Refresh the public palette on return without replacing an in-progress PIN or request form.
+document.addEventListener('visibilitychange', async () => {
+  const page = current;
+  if (document.visibilityState !== 'visible' || !page?.brand || page.admin) return;
+  try {
+    const state = await api('state');
+    if (current !== page || !state.brand) return;
+    page.brand = state.brand;
+    style(page.brand);
+  } catch {
+    // Keep the last good palette if the browser is offline.
+  }
+});
 function problem(e, form) {
   const el = form?.querySelector('.error') || dialog.querySelector('.error');
   if (el && el.isConnected) el.textContent = e.message;
@@ -924,6 +972,12 @@ async function imageData(fd, k, previous = '') {
 }
 document.addEventListener('change', async (event) => {
   const control = event.target;
+  if (control.form?.dataset.action === 'diagnose' && control.name === 'app') {
+    const custom = control.form.elements.customApp;
+    custom.required = control.value === '?';
+    custom.closest('div').hidden = !custom.required;
+    return;
+  }
   const id = control.dataset.rule;
   if (!id) return;
   const monitor = !control.checked;
@@ -969,7 +1023,7 @@ document.addEventListener('submit', async (e) => {
         pageTitle: b.pageTitle,
         support: b.support,
         theme: b.theme || old.theme,
-        accent: old.accent,
+        accent: action === 'settings' ? fd.get((b.theme === 'dark' ? 'dark' : 'light') + '_accent') : old.accent,
         palettes: action === 'settings'
           ? { light: paletteValues(f, 'light'), dark: paletteValues(f, 'dark') } : undefined,
         message: b.message ?? 'Secure access to your applications',
@@ -994,15 +1048,15 @@ document.addEventListener('submit', async (e) => {
       b.entries+='\n'+await fd.get('file').text();
     }
     if (action === 'app') b.icon = f.picked;
+    if (action === 'diagnose') {
+      b.ip = b.ip.trim();
+      if (b.app === '?') b.app = b.customApp.trim();
+    }
     const r = await api(action, b);
     if(action==='request'){
       f.reset();return modal('Request received',row(r.ref,'Share this reference with your administrator. It expires in 24 hours and grants no access.'));
     }
-    if(action==='diagnose')return modal(r.allowed?'Allowed':'Denied',
-      row(b.ip+' · '+b.app,r.country||'Country unknown')+
-      row('Emergency pause',r.paused?'On':'Off')+row('Permanent allow',r.permanent?'Yes':'No')+
-      row('Active grants',[r.api?'API':'',r.portal?'Browser':''].filter(Boolean).join(', ')||'None')+
-      (r.reasons.map(x=>row(x.name,x.result)).join('')||blank('No matching denies.')));
+    if (action === 'diagnose') return diagnosticResults(b.ip, r);
     if (action === 'enroll') invite = null;
     if (action === 'setup') tab = 'Apps';
     if (action === 'mfaStart') {
@@ -1064,6 +1118,15 @@ document.addEventListener('click', async (e) => {
     if (op === 'cancelInvite') {
       invite = null;
       return refresh();
+    }
+    if (op === 'settingPage') {
+      settingsPage = id;
+      for (const page of root.querySelectorAll('[data-setting]')) page.hidden = page.dataset.setting !== id;
+      for (const item of root.querySelectorAll('[data-op="settingPage"]')) {
+        item.classList.toggle('active', item.dataset.id === id);
+        item.setAttribute('aria-pressed', String(item.dataset.id === id));
+      }
+      return;
     }
     if (op === 'tab') {
       tab = id;

@@ -245,16 +245,13 @@ function lifetime(s, u) {
 function live(s, d, u) {
   return d.uid === u.id && d.until > Date.now() && d.created + lifetime(s, u) > Date.now();
 }
+function hasGrant(s, u, ip, app) {
+  return u.enabled && u.apps.includes(app) && u.grant?.ip === ip &&
+    u.grant.until > Date.now() &&
+    s.devices.some(d => d.id === u.grant.device && live(s, d, u));
+}
 function allowed(ip, app, s = store()) {
-  if (s.paused) return false;
-  return s.users.some(
-    (u) =>
-      u.enabled &&
-      u.apps.includes(app) &&
-      u.grant?.ip === ip &&
-      u.grant.until > Date.now() &&
-      s.devices.some((d) => d.id === u.grant.device && live(s, d, u)),
-  );
+  return !s.paused && s.users.some(u => hasGrant(s, u, ip, app));
 }
 function removeDevice(s, d) {
   s.devices = s.devices.filter((x) => x.id !== d.id);
@@ -308,6 +305,7 @@ function adminInfo(s) {
     ips: c.permanent_ips,
     effective: current.settings,
     activeIPs: current.permanent_ips,
+    diagnosticApps: network.applications(s, current),
     keys: c.users.map((k) => {
       const g = read('authorizations').find((x) => x.digest === k.digest && x.until > Date.now());
       return { name: k.name, apps: k.apps, ip: g?.ip, until: g?.until };
@@ -462,7 +460,7 @@ function adminAction(s, b, ip, session, key, res) {
       break;
     }
     case 'diagnose':
-      check(require('node:net').isIP(b.ip)&&!b.ip.includes('%')&&valid(b.app),'Enter a valid IP and application ID');
+      check(require('node:net').isIP(b.ip)&&!b.ip.includes('%')&&typeof b.app==='string'&&(b.app==='*'||valid(b.app)),'Enter a valid IP and application ID');
       return network.diagnose(b.ip,b.app,s);
     case 'geoConfig': {
       check(!geo.status().busy,'Update in progress');
@@ -887,6 +885,10 @@ async function handle(req, res, admin, ip) {
         admin: true,
         setup: !s.admin,
         pageTitle: s.brand.pageTitle,
+        brand: auth ? undefined : {
+          title: s.brand.title, pageTitle: s.brand.pageTitle, theme: s.brand.theme,
+          accent: s.brand.accent, palettes: s.brand.palettes,
+        },
         origin: process.env.PORTAL_ORIGIN || '',
         data: auth ? adminInfo(s) : null,
       });
@@ -922,4 +924,4 @@ async function handle(req, res, admin, ip) {
     reply(res, { error });
   }
 }
-module.exports = { securityHeaders, init, handle, allowed, store };
+module.exports = { securityHeaders, init, handle, allowed, hasGrant, store };

@@ -98,6 +98,11 @@ async function test() {
   const brand = {...settings.brand, pageTitle:'A & <Test>', theme:'auto', palettes:{light:palette,dark:palette}};
   await admin('settings',{...settings,brand});
   assert.deepEqual((await user('state')).brand.palettes,brand.palettes);
+  assert.deepEqual((await admin('state')).data.brand.palettes,brand.palettes);
+  const loginState = await endpoint('admin',lan,'unsigned')('state');
+  assert.equal(loginState.data,null);
+  assert.deepEqual(loginState.brand.palettes,brand.palettes);
+  assert.equal(loginState.brand.theme,'auto');
   await admin('settings',{...settings,brand:{...brand,palettes:{light:{...palette,ink:'red'}}}},400);
   const home=await get('/');
   assert.match(await home.text(), /<title>A &amp; &lt;Test&gt;<\/title>/);
@@ -293,6 +298,17 @@ async function test() {
   assert.deepEqual((await user('state')).account.apps, preview.account.apps);
   assert.equal(verify(ip), 204);
   assert.equal(verify(ip, 'other'), 403);
+  const any = address => admin('diagnose', {ip:address,app:'*'});
+  await endpoint('admin',lan,'signed-out')('diagnose',{ip,app:'*'},401);
+  await admin('app',{slug:'other',name:'Other',url:'https://other.example.com',enabled:true,
+    order:2,description:'',icon:''});
+  assert.deepEqual((await admin('state')).data.diagnosticApps.map(a=>a.slug),['media','other']);
+  const all = (await any(ip)).results;
+  assert.deepEqual(all.map(a=>[a.slug,a.allowed,a.users]),[['media',true,['Account']],['other',false,[]]]);
+  assert.ok(!JSON.stringify(all).includes(profile.email));
+  await admin('block',{name:'Scoped deny',scope:'app:media',entries:ip});
+  assert.equal((await any(ip)).results[0].allowed,false);
+  await admin('removeBlock',{id:await getBlock()});
   assert.equal((await roam('state')).account.apps.length, 0);
   await roam('knock', { pin: '000000' }, 403);
   await roam('knock', { pin: '125764' });
@@ -301,9 +317,15 @@ async function test() {
   assert.equal(route(false, 'POST', '/api/v1/knock', { authorization: 'Bearer ' + bearer }, ip)[0], 200);
   assert.equal(verify(ip), 204);
   assert.equal(verify(mobile), 204);
+  const apiReport = (await any(ip)).results[0];
+  assert.deepEqual(apiReport.keys,['agent']);
+  assert.deepEqual(apiReport.users,[]);
+  assert.deepEqual((await any(mobile)).results[0].users,['Account']);
   process.env.PERMANENT_IPS = '192.168.7.0/24';
+  assert.ok((await any(lan)).results.every(a=>a.allowed && a.permanent && !a.users.length));
   assert.equal(verify(lan), 204);
   await admin('pause');
+  assert.ok((await any(lan)).results.every(a=>!a.allowed));
   portal.init();
   assert.equal((await admin('state')).data.paused, true);
   assert.equal((await roam('state')).account, null);

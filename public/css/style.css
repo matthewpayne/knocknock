@@ -523,3 +523,13 @@ img.mark {
 .sample section { margin: 0; }
 .sample p { margin: 16px 0; }
 .contact-extra { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+
+.settings-menu {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 0 16px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-menu button { padding: 8px 12px; font-size: 13px; }
+dialog .row + h3, dialog p + h3 { margin-top: 20px; }
