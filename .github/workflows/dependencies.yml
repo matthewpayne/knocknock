@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+name: npm audit
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # Read the lockfile without installing or executing project dependencies.
+      - name: Check npm advisories
+        run: |
+          status=0
+          npm audit --ignore-scripts --audit-level=info --json > "$RUNNER_TEMP/audit.json" || status=$?
+          node <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          const report = JSON.parse(require('fs').readFileSync(process.env.RUNNER_TEMP + '/audit.json', 'utf8'));
+          const counts = report.metadata?.vulnerabilities;
+          if (!counts || report.error) throw Error('Audit unavailable. See the audit step log.');
+          console.log('## npm advisory counts');
+          for (const level of ['critical','high','moderate','low','info','total']) {
+            console.log('- ' + level + ' = ' + Number(counts[level]));
+          }
+          NODE
+          exit "$status"
+      - name: Save detailed JSON report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit
+          path: ${{ runner.temp }}/audit.json
+          retention-days: 14
