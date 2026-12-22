@@ -581,6 +581,32 @@ function appForm(a = {}) {
 // #endregion
 
 // #region Build and network tools
+/** Display request observations only. A successful LAN request cannot confirm WAN isolation. */
+function managementPanel(d) {
+  const h = d.management;
+  if (!h) return '';
+  const badge = (text, kind = '') => '<span class="health-status ' + kind + '">' + esc(text) + '</span>';
+  const count = h.forwardedCount;
+  const findings = h.warnings.map(w => row(w.range, w.message, badge('Review', 'review'))).join('');
+  return section('Proxy and management health',
+    blank('Current admin connection. Refresh to check the latest request.') +
+    row('Trusted proxy', h.proxy ? h.proxy + ' · ' + h.peer : h.peer,
+      h.proxy ? badge('Peer matched', 'ok') : badge('Unverified')) +
+    row('Administrator IP', h.client + ' · Matches ' + h.matching.join(', '), badge('Allowed', 'ok')) +
+    row('Management ranges', h.ranges.join(', '),
+      findings ? badge('Review ranges', 'review') : badge('Private ranges', 'ok')) +
+    findings +
+    row('Forwarded addresses', count > 1
+      ? count + ' entries. Confirm the last address is the intended client. Extra entries can indicate another proxy.'
+      : count === 1 ? 'One address reported. Compare it with your workstation IP.' : 'No forwarded address reported.',
+      count === 1 ? badge('Single entry') : badge('Review', 'review')) +
+    row('Management HTTPS', 'Protocol reported by the trusted proxy',
+      h.https ? badge('HTTPS', 'ok') : badge('Unverified')) +
+    row('Administrator MFA', d.mfa ? 'Authenticator enrolled' : 'Enable in Settings → Authenticator.',
+      d.mfa ? badge('Enabled', 'ok') : badge('Off', 'review')) +
+    row('External isolation', 'Check the firewall and admin router separately. This page cannot verify internet reachability.',
+      badge('Not tested')));
+}
 /** Show image metadata and a placeholder for the registry comparison. */
 function buildPanel(build) {
   if (!build) return '';
@@ -735,6 +761,7 @@ function panel(d) {
           ].map(([k, n]) => section(k, '<div class="count">' + n + '</div>')),
         ) +
         buildPanel(d.build) +
+        managementPanel(d) +
         (!d.apps.length
           ? section(
               'Start with your first application',

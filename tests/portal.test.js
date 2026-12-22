@@ -32,7 +32,7 @@ const verify = (address, app = 'media') => route(true, 'GET', '/verify/' + app, 
 const server = http.createServer((req, res) => {
   const admin = req.headers.mode === 'admin';
   req.headers.host = new URL(admin ? process.env.ADMIN_ORIGIN : publicOrigin).host;
-  return portal.handle(req, res, admin, req.headers.peer);
+  return portal.handle(req, res, admin, req.headers.peer, 'test-traefik');
 });
 let url;
 const cookies = {};
@@ -71,6 +71,46 @@ const admin = endpoint('admin', lan),
 // #endregion
 
 // #region Portal scenarios
+/** Only a signed-in administrator may see management network details. */
+async function managementTests() {
+  const original = process.env.ADMIN_CIDRS;
+  const signedOut = endpoint('admin', lan, 'health-unsigned');
+  assert.equal((await signedOut('state')).data, null);
+  assert.ok(!JSON.stringify(await user('state')).includes('test-traefik'));
+  const readHealth = async chain => (await admin('state', {}, 200, {'x-forwarded-for': chain})).data.management;
+  try {
+    const normal = await readHealth(lan);
+    assert.equal(normal.client, lan);
+    assert.equal(normal.proxy, 'test-traefik');
+    assert.equal(normal.https, true);
+    assert.equal(normal.forwardedCount, 1);
+    assert.deepEqual(normal.matching, [original]);
+    assert.deepEqual(normal.warnings, []);
+    process.env.ADMIN_CIDRS = original + ',172.0.0.0/8,172.16.0.0/12,172.31.1.0/24,fd00::/48,fc00::/64,fc00::/6';
+    const report = await readHealth(ip + ', ' + lan);
+    assert.equal(report.forwardedCount, 2);
+    assert.ok(!JSON.stringify(report).includes(ip));
+    assert.deepEqual(report.warnings.map(w => w.range), ['172.0.0.0/8','172.16.0.0/12','fd00::/48','fc00::/6']);
+    assert.match(report.warnings[0].message, /outside private/);
+    assert.match(report.warnings[1].message, /Broad private/);
+    await endpoint('admin', '172.32.0.1', 'admin')('state', {}, 403);
+    await endpoint('admin', '192.168.8.1', 'admin')('state', {}, 403);
+    const messages = [];
+    const warn = console.warn;
+    try {
+      console.warn = (...args) => messages.push(args.join(' '));
+      portal.init();
+      process.env.ADMIN_CIDRS = 'bad-value';
+      portal.init();
+      process.env.ADMIN_CIDRS = '';
+      portal.init();
+    } finally { console.warn = warn; }
+    assert.ok(messages.some(x => x.includes('172.0.0.0/8')));
+    assert.ok(messages.some(x => x.includes('Invalid IP')));
+    assert.ok(messages.some(x => x.includes('empty')));
+    await admin('state', {}, 403);
+  } finally { process.env.ADMIN_CIDRS = original; }
+}
 /** Run a single installation through setup, policy changes, enrollment and recovery. */
 async function test() {
   // Reject public management clients and cross-origin requests before setup.
@@ -100,6 +140,7 @@ async function test() {
     },
   };
   await admin('setup', { ...settings, username: 'test', password, setup: core.read('setup').key });
+  await managementTests();
   assert.equal((await user('state')).brand.title, 'Demo');
   await admin('settings', { ...settings, brand: { ...settings.brand, title: 'knocknock' } });
   assert.equal((await user('state')).brand.title, 'knocknock');

@@ -262,7 +262,7 @@ function serve() {
           res.writeHead(204); return res.end();
         }
         const ip=client(req.socket.remoteAddress,await dns.resolve4(proxy),req.headers['x-forwarded-for']);
-        if(admin||(!verify&&req.url!=='/api/v1/knock'))return await portal.handle(req,res,admin,ip);
+        if(admin||(!verify&&req.url!=='/api/v1/knock'))return await portal.handle(req,res,admin,ip,proxy);
         const [code,body]=route(verify,req.method,req.url,req.headers,ip);
         res.writeHead(code); res.end(body?JSON.stringify(body):'');
       } catch(e) {

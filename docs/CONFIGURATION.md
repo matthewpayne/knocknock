@@ -41,3 +41,18 @@ Edit only the `permanent_ips` field in the existing config.json. Keep your users
 Alternatively set `PERMANENT_IPS` under the container environment and recreate the container. The environment value replaces the JSON list. Remove the variable to use JSON again. An empty value disables all permanent grants.
 
 IPv4 prefixes range from 0 to 32 and IPv6 from 0 to 128. Use the network address for clarity. A /0 grants all addresses of that family. Invalid entries fail validation. Permanent rules have no expiry and apply across all protected applications. Only include networks you trust. A router address shared by multiple clients can unintentionally authorize them all.
+
+## Management range warnings
+
+Set `ADMIN_CIDRS` to the smallest set of trusted administrator addresses or subnets. Every entry is reviewed at startup and in the signed-in Overview, including ranges that did not match the current request.
+
+| Example | What the warning means |
+| --- | --- |
+| `192.168.1.0/24` | Within private address space. Check that the whole subnet is appropriate for administration. |
+| `172.0.0.0/8` | Extends outside private space. Only `172.16.0.0/12` in this range is private. |
+| `172.16.0.0/12` | Entirely private but broad. Prefer the specific management subnet or host. |
+| `fd00::/48` | Private IPv6 range wider than a typical /64 management segment. |
+
+The breadth warning uses prefixes shorter than /24 for IPv4 and /64 for IPv6. It is advisory. Access still requires both a private client IP and a match in the configured list. Empty or malformed configuration can prevent access. Keep a separate console recovery path and check the container logs if sign-in is unavailable.
+
+The trusted peer is the immediate proxy whose address matched the configured proxy DNS lookup. The administrator IP comes from the final forwarded address. Extra entries can indicate another proxy. One entry alone does not prove a direct path. Compare the displayed client address with the workstation you used. HTTPS reflects the forwarded protocol and does not validate certificates or backend transport. Verify firewall and router restrictions separately.

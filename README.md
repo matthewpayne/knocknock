@@ -22,7 +22,7 @@ The first badge tracks the main branch’s combined tests, container smoke test 
 
 Use one container, one private persistent volume and an existing Traefik Docker network. No SMTP server or published host ports are required.
 
-1. Start with [compose.yaml](compose.yaml). Set the image tag, data path, proxy name, network and public and LAN-only HTTPS hostnames. Replace both example management subnets with your trusted private LAN range. Ensure UID 568 can write to the data directory.
+1. Start with [compose.yaml](compose.yaml). Set the image tag, data path, proxy name, network and public and LAN-only HTTPS hostnames. Set `ADMIN_CIDRS` and the [Traefik admin allowlist](docs/INSTALLATION.md#restrict-the-admin-router-to-the-lan) to your trusted LAN range. See the [public router labels](docs/INSTALLATION.md#traefik-hardening-checklist) for HTTPS and rate limiting. Ensure UID 568 can write to the data directory.
 2. Follow the [installation guide](docs/INSTALLATION.md) to configure TLS, trusted forwarding and the private Docker network. Keep port 9001 private to Traefik and restrict port 9002 to management clients. Route the user portal to 9000.
 3. Open the LAN admin hostname. Run `cat /data/setup.json` in the container shell and use the single-use key to [complete setup](docs/PORTALS.md). Enable admin MFA.
 4. Add an application with ID `jellyfin`. Attach `knock-jellyfin@docker` to its Traefik router, preserving existing middleware. Use a separate ForwardAuth path and matching ID for each additional app. A launcher tile alone provides no protection.
@@ -70,6 +70,10 @@ Use this fallback for an older installation or if console recovery is unavailabl
 4. Start the same app with its original volume. In the container shell run `cat /data/setup.json`. For Compose, run `docker compose exec knock cat /data/setup.json`. Copy only the `key` value and keep it private.
 5. Open the LAN admin hostname, complete setup with the fresh key and a new password, then re-enroll MFA under **Settings → Authenticator**. Check the portal URL, device limits, theme and logo. Setup removes the key file on success.
 6. Verify sign-in in a private browser window before closing your current session. Check your users and apps. If the portal fails to start or the data looks wrong, stop the app and restore the complete backup before retrying.
+
+## Proxy and management health
+
+Open **Overview → Proxy and management health** to see the admin IP Knocknock used, the matching management range, the immediate proxy peer, forwarded address count, HTTPS indication and MFA status. The panel is available only after admin sign-in. [Management range warnings](docs/CONFIGURATION.md#management-range-warnings) also appear in startup logs. These checks cannot establish whether the admin hostname is reachable from the internet.
 
 ## Network controls and access requests
 

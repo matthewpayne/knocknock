@@ -17,7 +17,8 @@ services:
       # PERMANENT_IPS: '192.0.2.0/24,198.51.100.42,2001:db8:12::/64'
       # Use your actual HTTPS origins, including :8442 for internal testing.
       ADMIN_ORIGIN: "https://admin.example.com"
-      ADMIN_CIDRS: "192.0.2.0/24"
+      # Set your trusted LAN here and in the knock-lan label below.
+      ADMIN_CIDRS: "192.168.1.0/24"
       TRUSTED_PROXY: ix-traefik-traefik-1
     # Keep one private data directory per installation and one active replica.
     volumes:
@@ -37,8 +38,9 @@ services:
       traefik.http.routers.knock-admin.rule: "Host(`admin.example.com`)"
       traefik.http.routers.knock-admin.entrypoints: websecure
       traefik.http.routers.knock-admin.service: knock-admin
-      traefik.http.routers.knock-admin.middlewares: knock-lan@docker
-      traefik.http.middlewares.knock-lan.ipallowlist.sourcerange: "192.0.2.0/24"
+      traefik.http.middlewares.knock-lan.ipallowlist.sourcerange: "192.168.1.0/24"
+      # Keep knock-lan first if adding other admin middleware.
+      traefik.http.routers.knock-admin.middlewares: "knock-lan@docker"
       traefik.http.services.knock-admin.loadbalancer.server.port: "9002"
       # Attach this middleware to the matching application router. Keep the verifier private.
       traefik.http.middlewares.knock-jellyfin.forwardauth.address: "http://knock-auth:9001/verify/jellyfin"

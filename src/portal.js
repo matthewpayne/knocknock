@@ -304,6 +304,11 @@ function invitationToken(i) {
  * @throws {Error} On storage failure or invalid portal data.
  */
 function init() {
+  const ranges = managementRanges();
+  if (!ranges.length) console.warn('ADMIN_CIDRS is empty. Management access is denied.');
+  for (const warning of managementWarnings(ranges)) {
+    console.warn('ADMIN_CIDRS', warning.range, warning.message);
+  }
   const keyFile = path.join(dir, 'invitation.key');
   if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 });
   if (!fs.existsSync(path.join(dir, 'portal.json'))) {
@@ -413,7 +418,7 @@ function publicInfo(s, key, ip) {
   };
 }
 /** Build the signed-in view without PIN verifiers, bearer digests or MFA secrets. */
-function adminInfo(s) {
+function adminInfo(s, management) {
   const c = read('config'),
     current = effective();
   return {
@@ -423,6 +428,7 @@ function adminInfo(s) {
     daysMax: s.daysMax,
     paused: !!s.paused,
     build: updates.installed,
+    management,
     username: s.admin.name,
     mfa: !!s.admin.secret,
     users: s.users.map(({ pin, ...u }) => ({ ...u, hasPin: !!pin })),
@@ -488,6 +494,58 @@ function scopes(b) {
   );
   return [...new Set(b)];
 }
+// #region Management network diagnostics
+/** Parse the same environment entries for access checks and the signed-in overview. */
+function managementRanges() {
+  return (process.env.ADMIN_CIDRS || '').split(',').map(x => x.trim()).filter(Boolean);
+}
+
+/**
+ * Review each entire subnet, including entries unrelated to the current login.
+ * Prefix thresholds are advisory. They never replace the independent LAN check.
+ * @param {string[]} ranges - Configured ADMIN_CIDRS entries.
+ * @returns {Array<{range:string,message:string}>} Findings safe for local logs and admin UI.
+ */
+function managementWarnings(ranges) {
+  const warnings = [];
+  for (const [index, range] of ranges.entries()) {
+    try {
+      permanentRules([range]);
+    } catch {
+      warnings.push({range: 'Entry ' + (index + 1), message: 'Invalid IP or CIDR. Check the management configuration.'});
+      continue;
+    }
+    const [ip, prefix] = range.split('/');
+    const v6 = ip.includes(':');
+    const bits = prefix === undefined ? (v6 ? 128 : 32) : Number(prefix);
+    // A private base address alone is insufficient. The prefix must stay inside its private block.
+    const minimum = v6 ? 7 : ip.startsWith('10.') ? 8 : ip.startsWith('172.') ? 12 : 16;
+    if (!onLAN(ip) || bits < minimum) {
+      warnings.push({range, message: 'Includes addresses outside private management space. The LAN check still applies. Narrow this entry.'});
+    } else if (bits < (v6 ? 64 : 24)) {
+      warnings.push({range, message: 'Broad private network. Confirm every included subnet needs management access.'});
+    }
+  }
+  return warnings;
+}
+
+/** Describe this authorized request without exposing raw forwarded headers or inferring outside reachability. */
+function managementHealth(req, ip, proxy) {
+  const ranges = managementRanges();
+  const forwarded = (req.headers['x-forwarded-for'] || '').split(',').filter(x => x.trim());
+  return {
+    client: ip,
+    proxy: proxy || null,
+    peer: req.socket.remoteAddress,
+    forwardedCount: forwarded.length,
+    https: req.headers['x-forwarded-proto'] === 'https',
+    ranges,
+    matching: ranges.filter(range => permanentRules([range]).matches(ip)),
+    warnings: managementWarnings(ranges),
+  };
+}
+// #endregion
+
 /** Limit management clients to private IPv4 and unique-local IPv6 ranges. */
 function onLAN(ip) {
   // Defense in depth: an overly broad operator setting must not admit WAN addresses.
@@ -1018,9 +1076,10 @@ function reply(res, value) {
  * @param {import('node:http').ServerResponse} res
  * @param {boolean} admin - Derived from the listening port, never from submitted JSON.
  * @param {string} ip - Verified client IP, empty on trust failure.
+ * @param {string} [proxy] - Proxy hostname used for the peer check in app.js.
  * @returns {Promise<void>} Resolves after dispatch or an error response.
  */
-async function handle(req, res, admin, ip) {
+async function handle(req, res, admin, ip, proxy) {
   try {
     res.setHeader('Cache-Control', 'no-store');
     securityHeaders(res);
@@ -1031,13 +1090,7 @@ async function handle(req, res, admin, ip) {
     check(
       ip &&
         (!admin ||
-          (onLAN(ip) &&
-            permanentRules(
-              (process.env.ADMIN_CIDRS || '')
-                .split(',')
-                .map((x) => x.trim())
-                .filter(Boolean),
-            ).matches(ip))),
+          (onLAN(ip) && permanentRules(managementRanges()).matches(ip))),
       'Forbidden',
       403,
     );
@@ -1114,7 +1167,7 @@ async function handle(req, res, admin, ip) {
           accent: s.brand.accent, palettes: s.brand.palettes,
         },
         origin: process.env.PORTAL_ORIGIN || '',
-        data: auth ? adminInfo(s) : null,
+        data: auth ? adminInfo(s, managementHealth(req, ip, proxy)) : null,
       });
     }
     if (!admin) return reply(res, publicAction(s, b, ip, key, res));

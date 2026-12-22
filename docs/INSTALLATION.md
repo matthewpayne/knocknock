@@ -66,6 +66,21 @@ To uninstall on Windows run the following from the scripts folder and separately
 - No public DNS, port forwarding or UniFi settings are changed by this package. Verify your public port assignment separately.
 - For local tests use Node 22, run `npm ci --ignore-scripts` and then `npm test` in a writable checkout.
 
+## Restrict the admin router to the LAN
+
+The supplied [Compose file](../compose.yaml) already includes both labels under `services.knock.labels`. For a LAN of `192.168.1.0/24`, use these values and set `ADMIN_CIDRS` under `services.knock.environment` to the same range. Replace the example subnet with your own trusted range in both places.
+
+```yaml
+traefik.http.middlewares.knock-lan.ipallowlist.sourcerange: "192.168.1.0/24"
+traefik.http.routers.knock-admin.middlewares: "knock-lan@docker"
+```
+
+The first label defines the allowlist. The second attaches it to the `knock-admin` router only. Keep the public `knock` router separate. If your admin router already uses middleware, prepend `knock-lan@docker,` to its existing comma-separated list. Keep a single `middlewares` key per router.
+
+By default, [Traefik IPAllowList](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/) checks the remote address seen by Traefik. An upstream proxy or hairpin NAT can change that address. Check the source in Traefik access logs before changing the range. Allowing a shared proxy address can admit every client behind it.
+
+Keep console access available while testing. Confirm that the admin login loads from the LAN and that an external connection, such as a phone on mobile data with Wi-Fi and VPN off, cannot reach the login page. A `403 Forbidden` means a request was denied. The hostname may still be reachable from the Internet.
+
 ## Traefik hardening checklist
 
 1. Keep port 9001 on the private proxy network. Limit the admin hostname to management addresses at the firewall and Traefik. Verify that neither the admin hostname nor direct application ports are available from the public Internet over IPv4 or IPv6.

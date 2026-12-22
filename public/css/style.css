@@ -549,3 +549,16 @@ img.mark {
 }
 .settings-menu button { padding: 8px 12px; font-size: 13px; }
 dialog .row + h3, dialog p + h3 { margin-top: 20px; }
+
+/* Management health states use text as well as colour. */
+.health-status {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 13px;
+  font-weight: 650;
+  background: #e7edf4;
+  color: #32455d;
+}
+.health-status.ok { background: #d5f5e5; color: #104e37; }
+.health-status.review { background: #fff0cb; color: #724100; }
