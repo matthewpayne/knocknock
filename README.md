@@ -26,6 +26,21 @@ Features described here follow this checkout. Check the installed build before u
 
 **An IP represents a connection.** Anyone sharing an authorized public address can reach the same sign-in page. Mobile networks, VPNs, shared carrier addresses and IPv6 can change who shares an IP. Keep application logins enabled. This project has no independent security audit.
 
+## Screenshots
+
+On a remembered device, Alex enters a PIN to authorize the current network. The launcher then shows the assigned apps and when access expires. These examples use the default light theme and fictional data.
+
+| Authorize the network | Open an application |
+| :---: | :---: |
+| ![Knocknock asking Alex for a six-digit PIN](docs/screenshots/knock.png) | ![Access granted with Media, Library and Photos available](docs/screenshots/portal.png) |
+
+<details>
+<summary>Administrator view — manage the application launcher</summary>
+
+![Apps page showing the three example applications and their edit controls](docs/screenshots/apps.png)
+
+</details>
+
 ## Quick start
 
 Use one container, one private persistent volume and an existing Traefik Docker network. No SMTP server or published host ports are required.
@@ -59,6 +74,8 @@ Use this while Knocknock is running. It preserves the admin username, applicatio
    ```
 
    From the Docker Compose host, the equivalent command is `docker compose exec knock node /app/app.js reset-admin`.
+
+   **Upgrading to the new recovery format?** Run `reset-admin` again if you have an unused recovery key from the previous format. Existing API keys, passwords and MFA enrollment remain valid.
 
    **Lost your authenticator too?** Use `node /app/app.js reset-admin --reset-mfa` instead. From the Compose host, use `docker compose exec knock node /app/app.js reset-admin --reset-mfa`. This removes admin MFA only when the key is redeemed. The normal command keeps MFA enabled.
 

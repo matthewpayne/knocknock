@@ -4,7 +4,7 @@
  */
 const fs=require('node:fs'),assert=require('node:assert/strict');
 process.env.DATA_DIR=fs.mkdtempSync('test-data-');
-const {engine,write,hash,client,read,initialize,effective,manage}=require('../src/app');
+const {engine,write,client,read,initialize,effective,manage}=require('../src/app');
 const token='a'.repeat(64), ip='192.0.2.1', second='192.0.2.2';
 let now=1,run=engine(()=>now);
 const knock=(addr)=>run(false,'POST','/api/v1/knock',{authorization:'Bearer '+token},addr)[0];
@@ -14,7 +14,9 @@ try {
   assert.equal(read('config').settings.authorization_hours,24);
   assert.deepEqual(read('config').users,[]);
   // Migration must back up the legacy array exactly once and survive a second startup.
-  write('config',[{digest:hash(token),name:'test',apps:['jellyfin']}]);
+  // Freeze the pre-upgrade API key fixture independently of the current verifier.
+  const legacyDigest='ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb';
+  write('config',[{digest:legacyDigest,name:'test',apps:['jellyfin']}]);
   initialize();
   const config=read('config');
   assert.deepEqual(read('config.pre-v1'),config.users);

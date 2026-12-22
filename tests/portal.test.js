@@ -418,6 +418,19 @@ async function test() {
   assert.equal(verify(mobile), 204);
   await roam('forget');
   assert.equal(verify(mobile), 403);
+  // Simulate an upgrade without a stored revision. Issuing a key must not
+  // change the portal file, and saving a new password must retire that key.
+  const legacy = portal.store();
+  assert.match(legacy.admin.credentialRevision, /^[0-9a-f]{64}$/);
+  delete legacy.admin.credentialRevision;
+  core.write('portal', legacy);
+  const pendingKey = portal.issueRecovery();
+  assert.deepEqual(portal.store(), legacy);
+  const replacement = crypto.randomBytes(22).toString('hex');
+  await admin('credentials', {current:password, username:'test', password:replacement});
+  assert.match(portal.store().admin.credentialRevision, /^[0-9a-f]{64}$/);
+  await admin('recoverAdmin', {recoveryKey:pendingKey, password, confirmPassword:password}, 403);
+  await admin('credentials', {current:replacement, username:'test', password});
   const qr = await admin('mfaStart', { current: password });
   assert.match(qr.qr, /^data:image\/png/);
   await admin('logout');
@@ -449,12 +462,20 @@ async function recoveryTests(original, otp) {
   ).trim();
   const next = crypto.randomBytes(22).toString('hex');
   const params = recoveryKey => ({recoveryKey, password: next, confirmPassword: next});
+  // A legacy admin can also redeem a new key without changing credentials first.
   const before = portal.store();
+  delete before.admin.credentialRevision;
+  core.write('portal',before);
   const grants = core.read('authorizations');
   const old = issue('--reset-mfa');
   const key = issue();
   assert.match(key, /^[0-9a-f]{64}$/);
   assert.ok(!JSON.stringify(core.read('admin-recovery')).includes(key));
+  // Altering the MFA reset choice must invalidate a console-issued key.
+  const savedRecord = core.read('admin-recovery');
+  core.write('admin-recovery', {...savedRecord, resetMfa:true});
+  await admin('recoverAdmin',params(key),403);
+  core.write('admin-recovery',savedRecord);
   await admin('recoverAdmin',params(old),403);
   await user('recoverAdmin',params(key),403);
   await endpoint('admin',ip)('recoverAdmin',params(key),403);
@@ -470,6 +491,8 @@ async function recoveryTests(original, otp) {
   assert.equal(portal.store().admin.secret,otp.secret.base32);
   assert.equal(core.read('admin-recovery'),undefined);
   assert.ok(!JSON.stringify(portal.store()).includes(key));
+  // Even a restored copy of the spent record must fail after the password changes.
+  core.write('admin-recovery',savedRecord);
   await admin('recoverAdmin',params(key),403);
   await admin('login',{username:'test',password:original},401);
   await admin('login',{username:'test',password:next},400);

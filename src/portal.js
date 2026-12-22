@@ -593,7 +593,13 @@ function settings(s, b) {
 // Changing credentials also invalidates outstanding keys, even if cleanup fails.
 /** Bind the recovery key to this credential set, expiry and console-selected MFA flag. */
 function recoveryDigest(admin, value, expires, resetMfa) {
-  return hash(JSON.stringify([admin.name, admin.password, admin.secret || '', value, expires, resetMfa]));
+  // A random revision changes with credentials, never with routine logins.
+  // Existing installations use a stable marker until their next credential
+  // change so the console never needs to rewrite the running portal's data.
+  const revision = admin.credentialRevision ?? 'legacy';
+  return crypto.createHmac('sha256', Buffer.from(value, 'hex'))
+    .update(JSON.stringify(['admin-recovery-v3', admin.name, revision, expires, resetMfa]))
+    .digest('hex');
 }
 /**
  * Replace the previous recovery record without changing the administrator account.
@@ -623,6 +629,7 @@ function recoverAdmin(s, b, ip) {
     'Invalid or expired recovery key', 403);
   check(b.password === b.confirmPassword, 'Passwords must match');
   s.admin.password = password(b.password);
+  s.admin.credentialRevision = token();
   if (record.resetMfa) {
     delete s.admin.secret;
     delete s.admin.last;
@@ -656,7 +663,7 @@ function adminAction(s, b, ip, session, key, res) {
       const name = text(b.username, 48);
       check(name, 'Enter a username');
       settings(s, b);
-      s.admin = { name, password: password(b.password) };
+      s.admin = { name, password: password(b.password), credentialRevision: token() };
     } else {
       check(
         s.admin && same(b.password, s.admin.password) && s.admin.name === b.username,
@@ -794,6 +801,8 @@ function adminAction(s, b, ip, session, key, res) {
       factor(s.admin, b.code);
       const name = text(b.username, 48);
       check(name, 'Enter a username');
+      if (name !== s.admin.name || b.password || (b.disable === true && s.admin.secret))
+        s.admin.credentialRevision = token();
       s.admin.name = name;
       if (b.password) s.admin.password = password(b.password);
       if (b.disable === true) {
@@ -815,6 +824,7 @@ function adminAction(s, b, ip, session, key, res) {
       check(!s.admin.secret && session.pending?.end > now, 'Restart enrollment');
       s.admin.secret = session.pending.secret;
       factor(s.admin, b.code);
+      s.admin.credentialRevision = token();
       sessions.clear();
       authenticate(res);
       break;
