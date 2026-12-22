@@ -78,3 +78,12 @@ On a phone, open the regular portal address and use the browser’s Add to Home 
 ## Public requests
 
 A hidden field filters simple form bots. One pending request per normalized email stays in the queue for 24 hours. Submitting again from the original IP returns its reference. A different IP receives a separate reference linked to the same queue item. Only the five latest additional references are retained. Review the original details and verify the requester separately before issuing an invitation. The shared answer, email and reference alone do not verify identity.
+
+### Review and approve
+
+Open **Requests → Review**. A single enabled email match is preselected. If several accounts match or the matching account is disabled, choose an account manually. An unknown address opens **Create new user**.
+
+- **New user** uses the usual account fields. The request supplies the email. Enter a unique display name, select at least one application and choose a return policy. Approval creates an enabled account and generates its invitation together.
+- **Existing user** shows enrolled devices, the device limit and any current authorization. A warning appears if approval would replace an unused invitation. At the device limit, remove an old device before enrolling another browser.
+
+Check the suggested device name and verify the requester independently. Confirm verification, generate the invitation and send it privately. The recipient can edit the device name during enrollment. Approval alone grants no network access.

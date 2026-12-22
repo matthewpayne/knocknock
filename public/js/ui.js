@@ -21,7 +21,7 @@ function readInvitation() {
   if (!params.has('invite')) return;
   invite = params.get('invite') || null;
   history.replaceState(null, '', '/');
-  if (current && !current.admin) portal(current);
+  if (current && !current.admin) refresh().catch(problem);
   if (!invite) notice('Incomplete invitation. Open the full link from your administrator.');
 }
 window.addEventListener('hashchange', readInvitation);
@@ -373,7 +373,7 @@ function portal(s, preview = false) {
       '<h1>Enroll this browser</h1><p>Use the PIN your administrator gave you, or choose one if you were invited to set it. Only enroll a device you trust.</p>' +
       form(
         'enroll',
-        field('Device name', 'name', 'My browser', 'text', 'maxlength="50" required') + pin(),
+        field('Device name', 'name', s.deviceHint || 'My browser', 'text', 'maxlength="50" required') + pin(),
         'Enroll and authorize',
       ) +
       btn('Cancel', 'cancelInvite');
@@ -526,13 +526,16 @@ function scopes(selected = []) {
 function userForm(u = {}) {
   if (!current.data.apps.length)
     return modal('Create an application first', btn('Add application', 'editApp'));
-  modal(
-    u.id ? 'Edit user' : 'New user',
-    form(
-      'user',
+  modal(u.id ? 'Edit user' : 'New user', form('user', userFields(u), 'Save user', u.id));
+}
+
+/** Share account settings between the regular editor and request approval. */
+function userFields(u, fromRequest = false) {
+  return (
       field('Display name', 'name', u.name, 'text', 'required') +
-        field('Email for invitation drafts (optional)', 'email', u.email, 'email') +
-        toggle('Enabled', 'enabled', u.enabled ?? true) +
+        (fromRequest ? field('Request email', 'email', u.email, 'email', 'readonly') :
+          field('Email for invitation drafts (optional)', 'email', u.email, 'email') +
+          toggle('Enabled', 'enabled', u.enabled ?? true)) +
         select('Returning browser', 'policy', u.policy || 'pin', {
           pin: 'Six-digit PIN',
           tap: 'One tap',
@@ -543,14 +546,60 @@ function userForm(u = {}) {
           false,
         ) +
         (u.hasPin ? toggle('Clear PIN so user chooses on re-enrollment', 'resetPin', false) : '') +
-        '<p>Changing a PIN or return policy revokes remembered devices. Send the invitation separately.</p>' +
+        (fromRequest ? '' : '<p>Changing a PIN or return policy revokes remembered devices. Send the invitation separately.</p>') +
         scopes(u.apps) +
         number('Remember days · 0 inherits default', 'days', u.days || 0, 0, 365) +
-        number('Access hours · 0 inherits default', 'hours', u.hours || 0, 0, 720),
-      'Save user',
-      u.id,
-    ),
+        number('Access hours · 0 inherits default', 'hours', u.hours || 0, 0, 720)
   );
+}
+
+/** Show the selected account's current grant and enrollment limits before approval. */
+function accountSummary(d, u) {
+  const devices = d.devices.filter(x => x.uid === u.id);
+  const active = u.grant?.until > Date.now() && devices.find(x => x.id === u.grant.device);
+  const pending = d.invites.find(x => x.uid === u.id && x.until > Date.now());
+  return row('Enrolled devices', devices.length + ' of ' + d.daysMax) +
+    row('Active authorization', active
+      ? u.grant.ip + ' · ' + active.name + ' · expires ' + when(u.grant.until)
+      : 'None') +
+    (devices.length >= d.daysMax
+      ? blank('Device limit reached. Remove an old device in Devices before enrolling another browser.') : '') +
+    (pending ? blank('Approval replaces the unused invitation expiring ' + when(pending.until) +
+      '. Enrolled devices stay registered.') : '');
+}
+
+/** Email suggests an account. The administrator still verifies the requester. */
+function reviewRequest(d, q) {
+  const matches = d.users.filter(u => u.email?.toLowerCase() === q.email.toLowerCase());
+  const selected = !matches.length ? 'new' : matches.length === 1 && matches[0].enabled ? matches[0].id : '';
+  const message = !matches.length ? 'Unknown email' : matches.length > 1
+    ? 'Multiple accounts match. Choose the correct account.'
+    : matches[0].enabled ? 'Email on file' : 'Matching account disabled. Review it in Users.';
+  const options = Object.fromEntries(d.users.filter(u => u.enabled).map(u =>
+    [u.id, esc([u.name, u.email, u.apps.join(', ')].filter(Boolean).join(' · '))]));
+  modal('Review ' + q.ref, row(q.email, [message, q.ip, q.device, q.message].filter(Boolean).join(' · ')) +
+    select('Account to invite', 'account', selected, {'':'Select account', new:'Create new user', ...options}) +
+    '<div class="approval"></div>');
+  const picker = dialog.querySelector('select[name="account"]');
+  const panel = dialog.querySelector('.approval');
+  function update() {
+    const create = picker.value === 'new';
+    const u = d.users.find(x => x.enabled && x.id === picker.value);
+    panel.replaceChildren();
+    if (!create && !u) return;
+    if (create && !d.apps.length) {
+      panel.textContent = 'Add an application in Apps before creating a user.';
+      return;
+    }
+    const fields = create ? userFields({email:q.email}, true) : accountSummary(d, u);
+    panel.innerHTML = form(create ? 'approveNew' : 'approve',
+      '<input type="hidden" name="ref" value="' + esc(q.ref) + '">' + fields +
+      field('Suggested device name', 'device', (q.device || '').slice(0, 50), 'text', 'maxlength="50"') +
+      toggle('I verified the requester independently', 'verified', false),
+      create ? 'Create user and generate invitation' : 'Approve and generate invitation', u?.id);
+  }
+  picker.addEventListener('change', update);
+  update();
 }
 /** Edit launcher metadata while retaining the existing scope ID. */
 function appForm(a = {}) {
@@ -674,10 +723,15 @@ function networkRow(r) {
   const scope = !r.scope ? 'All public routes' : r.scope === 'public' ? 'Portal and API' : 'App · ' + r.scope.slice(4);
   const detail = [
     r.entries.length === 1 ? r.entries[0] : r.entries.length + ' entries',
-    scope, r.override ? 'Overrides permanent allows' : 'Permanent allows win',
+    scope,
     r.until ? (expired ? 'Expired ' : 'Until ') + when(r.until) : 'Permanent',
   ].join(' · ');
-  return row(r.name, detail,
+  const override = '<label class="enforcement override-switch">' +
+    '<input type="checkbox" role="switch" name="override" data-rule="' + esc(r.id) +
+    '" aria-label="Override permanent allows for ' + esc(r.name) + '" ' +
+    (r.override ? 'checked ' : '') + (expired ? 'disabled ' : '') +
+    '><span class="on">Override on</span><span class="off">Override off</span></label>';
+  return row(r.name, detail, override +
     (expired ? '<strong>Expired</strong>' : enforcement(!r.monitor, r.name, r.id)) +
     btn('Edit', 'editBlock', r.id) + btn('Remove', 'removeBlock', r.id, 'danger'));
 }
@@ -901,7 +955,7 @@ function panel(d) {
             ),
         ) +
         section('Deny · IPs and networks',
-          blank('Enforced rules block matching traffic. Monitoring shows matches in diagnostics without blocking. Temporary grants do not bypass enforced denies.') +
+          blank('Enforced rules block matching traffic, including temporary grants. Permanent allows take priority unless Override is on. Monitoring shows matches in diagnostics without blocking.') +
           '<div class="actions">' + btn('Block IP or CIDR', 'newBlock', '', 'primary') +
           btn('Import list', 'importBlock') + '</div>' +
           (d.blocks.map(networkRow).join('') || blank('No deny rules configured.'))) +
@@ -1029,7 +1083,7 @@ function admin(d) {
 // #region Refresh and file handling
 /** Fetch a fresh response model and render the appropriate portal and session state. */
 async function refresh() {
-  current = await api('state');
+  current = await api('state', invite ? { invite } : {});
   const b = current.data?.brand || current.brand || { ...fallback, pageTitle: current.pageTitle };
   style(b);
   if (current.admin) {
@@ -1098,15 +1152,27 @@ document.addEventListener('change', async (event) => {
   }
   const id = control.dataset.rule;
   if (!id) return;
-  const monitor = !control.checked;
+  const isOverride = control.name === 'override';
+  const checked = control.checked;
+  const rule = current.data?.blocks.find(r => r.id === id);
+  if (isOverride && checked && !confirm('Enable override for ' + (rule?.name || 'this rule') +
+      '? When enforced, this rule will block matching traffic even from permanently allowed addresses.')) {
+    control.checked = false;
+    return;
+  }
   control.disabled = true;
   try {
-    await api('setEnforcement', { id, monitor });
-    const rule = current.data?.blocks.find(r => r.id === id);
-    if (rule) rule.monitor = monitor;
-    notice(monitor ? 'Rule is monitoring' : 'Rule is enforced');
+    if (isOverride) {
+      await api('setOverride', { id, override: checked });
+      if (rule) rule.override = checked;
+      notice(checked ? 'Override enabled' : 'Override disabled');
+    } else {
+      await api('setEnforcement', { id, monitor: !checked });
+      if (rule) rule.monitor = !checked;
+      notice(checked ? 'Rule is enforced' : 'Rule is monitoring');
+    }
   } catch (err) {
-    control.checked = monitor;
+    control.checked = !checked;
     problem(err);
   } finally {
     control.disabled = false;
@@ -1161,7 +1227,8 @@ document.addEventListener('submit', async (e) => {
       if(!response.ok)throw Error((await response.json()).error);
       await refresh();return notice('Database installed');
     }
-    if(action==='approve'){b.id=b.account;if(!b.verified||!b.id)throw Error('Verify identity and select a user.');}
+    if (['approve', 'approveNew'].includes(action) && !b.verified)
+      throw Error('Verify the requester independently before approving.');
     if(action==='block'&&fd.get('file')?.size){
       if(fd.get('file').size>600000)throw Error('Choose a file under 600 KB');
       b.entries+='\n'+await fd.get('file').text();
@@ -1227,13 +1294,7 @@ document.addEventListener('click', async (e) => {
   button.disabled = true;
   try {
     if (['newBlock', 'importBlock', 'editBlock'].includes(op)) return blockEditor(d, op, id);
-    if(op==='review'){
-      const q=d.requests.find(x=>x.ref===id);
-      return modal('Review '+id,row(q.email,q.ip+' · '+q.message)+blank('Verify identity separately. Approval replaces any pending invite for the selected user.')+
-        form('approve','<input type="hidden" name="ref" value="'+esc(id)+'">'+
-          select('Account to invite','account','',{'':'Select account',...Object.fromEntries(d.users.filter(u=>u.enabled).map(u=>[u.id,esc(u.name+' · '+u.email+' · '+u.apps.join(', '))]))})+
-          toggle('I verified the requester independently','verified',false),'Approve and generate invitation'));
-    }
+    if (op === 'review') return reviewRequest(d, d.requests.find(x => x.ref === id));
     if(['removeBlock','reject','geoUpdate'].includes(op)){
       if(op!=='geoUpdate'&&!confirm('Apply this change?'))return;
       await api(op,{id});return await refresh();
