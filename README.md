@@ -1,4 +1,4 @@
-# KnockKnock
+# Knocknock
 
 [![Test and publish Docker image on main](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml/badge.svg?branch=main)](https://github.com/matthewpayne/knocknock/actions/workflows/publish.yml?query=branch%3Amain)
 [![npm audit on main](https://github.com/matthewpayne/knocknock/actions/workflows/dependencies.yml/badge.svg?branch=main)](https://github.com/matthewpayne/knocknock/actions/workflows/dependencies.yml?query=branch%3Amain)
