@@ -455,6 +455,11 @@ async function recoveryTests(original, otp) {
   const key = issue();
   assert.match(key, /^[0-9a-f]{64}$/);
   assert.ok(!JSON.stringify(core.read('admin-recovery')).includes(key));
+  // Altering the MFA reset choice must invalidate a console-issued key.
+  const savedRecord = core.read('admin-recovery');
+  core.write('admin-recovery', {...savedRecord, resetMfa:true});
+  await admin('recoverAdmin',params(key),403);
+  core.write('admin-recovery',savedRecord);
   await admin('recoverAdmin',params(old),403);
   await user('recoverAdmin',params(key),403);
   await endpoint('admin',ip)('recoverAdmin',params(key),403);
@@ -470,6 +475,8 @@ async function recoveryTests(original, otp) {
   assert.equal(portal.store().admin.secret,otp.secret.base32);
   assert.equal(core.read('admin-recovery'),undefined);
   assert.ok(!JSON.stringify(portal.store()).includes(key));
+  // Even a restored copy of the spent record must fail after the password changes.
+  core.write('admin-recovery',savedRecord);
   await admin('recoverAdmin',params(key),403);
   await admin('login',{username:'test',password:original},401);
   await admin('login',{username:'test',password:next},400);

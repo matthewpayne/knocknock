@@ -45,7 +45,25 @@ function paintIcon(f) {
     : value
       ? 'Uploaded image'
       : 'Application initial';
-  f.querySelector('.icon-sample').innerHTML = icon(name, value) + '<small>' + esc(title) + '</small>';
+  // Render draft values as nodes so form text never becomes markup.
+  const label = document.createElement('small');
+  label.textContent = title;
+  const raster = /^data:image\/(png|jpeg|webp);base64,/i.test(value);
+  const mark = document.createElement(raster ? 'img' : 'span');
+  mark.className = 'mark';
+  if (raster) {
+    mark.alt = '';
+    mark.src = value;
+  } else if (/^fluent:[a-z0-9_]+$/.test(value)) {
+    mark.className = 'mark fluent';
+    mark.setAttribute('aria-hidden', 'true');
+    const glyph = document.createElement('span');
+    glyph.style.setProperty('--glyph', 'url(/fluent/' + value.slice(7) + '.svg)');
+    mark.append(glyph);
+  } else {
+    mark.textContent = name[0].toUpperCase();
+  }
+  f.querySelector('.icon-sample').replaceChildren(mark, label);
   f.querySelector('.image-tools').hidden = !value.startsWith('data:image/');
   f.querySelector('[data-op="undoIcon"]').disabled = !f.originalIcon;
   for (const el of f.querySelectorAll('[data-op="pickIcon"]'))

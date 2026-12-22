@@ -593,7 +593,11 @@ function settings(s, b) {
 // Changing credentials also invalidates outstanding keys, even if cleanup fails.
 /** Bind the recovery key to this credential set, expiry and console-selected MFA flag. */
 function recoveryDigest(admin, value, expires, resetMfa) {
-  return hash(JSON.stringify([admin.name, admin.password, admin.secret || '', value, expires, resetMfa]));
+  // The random console token is the MAC key. The stored scrypt verifier is
+  // context so a password change invalidates even a restored recovery file.
+  return crypto.createHmac('sha256', Buffer.from(value, 'hex'))
+    .update(JSON.stringify(['admin-recovery-v2', admin.name, admin.password, admin.secret || '', expires, resetMfa]))
+    .digest('hex');
 }
 /**
  * Replace the previous recovery record without changing the administrator account.
