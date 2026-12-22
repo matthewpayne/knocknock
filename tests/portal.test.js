@@ -418,6 +418,19 @@ async function test() {
   assert.equal(verify(mobile), 204);
   await roam('forget');
   assert.equal(verify(mobile), 403);
+  // Simulate an upgrade without a stored revision. Issuing a key must not
+  // change the portal file, and saving a new password must retire that key.
+  const legacy = portal.store();
+  assert.match(legacy.admin.credentialRevision, /^[0-9a-f]{64}$/);
+  delete legacy.admin.credentialRevision;
+  core.write('portal', legacy);
+  const pendingKey = portal.issueRecovery();
+  assert.deepEqual(portal.store(), legacy);
+  const replacement = crypto.randomBytes(22).toString('hex');
+  await admin('credentials', {current:password, username:'test', password:replacement});
+  assert.match(portal.store().admin.credentialRevision, /^[0-9a-f]{64}$/);
+  await admin('recoverAdmin', {recoveryKey:pendingKey, password, confirmPassword:password}, 403);
+  await admin('credentials', {current:replacement, username:'test', password});
   const qr = await admin('mfaStart', { current: password });
   assert.match(qr.qr, /^data:image\/png/);
   await admin('logout');
@@ -449,7 +462,10 @@ async function recoveryTests(original, otp) {
   ).trim();
   const next = crypto.randomBytes(22).toString('hex');
   const params = recoveryKey => ({recoveryKey, password: next, confirmPassword: next});
+  // A legacy admin can also redeem a new key without changing credentials first.
   const before = portal.store();
+  delete before.admin.credentialRevision;
+  core.write('portal',before);
   const grants = core.read('authorizations');
   const old = issue('--reset-mfa');
   const key = issue();
