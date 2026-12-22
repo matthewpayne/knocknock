@@ -413,6 +413,9 @@ async function test() {
   await roam('enroll', { invite: second, pin: '100000' }, 403);
   await roam('enroll', { invite: second, pin: '000027' });
   await roam('disconnect');
+  const stopped = (await roam('state')).account;
+  assert.equal(stopped.expires, null);
+  assert.deepEqual(stopped.apps, []);
   assert.equal(verify(mobile), 403);
   await roam('knock');
   assert.equal(verify(mobile), 204);

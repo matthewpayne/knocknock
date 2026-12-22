@@ -426,10 +426,10 @@ function portal(s, preview = false) {
           ? '<details><summary>Renew access</summary>' + renew + '</details>'
           : renew;
     html +=
+      (u.expires ? btn('Stop access', 'disconnect', '', 'danger') : '') +
       '<p><small>Device expires ' +
       esc(when(u.rememberUntil)) +
       '</small></p><div class="actions">' +
-      (u.expires ? btn('Disconnect', 'disconnect') : '') +
       btn('Forget this browser', 'forget', '', 'danger') +
       '</div>';
   }
@@ -1326,7 +1326,12 @@ document.addEventListener('click', async (e) => {
       );
       return;
     }
-    if (
+    if (op === 'disconnect' && !current.admin) {
+      const next = current.account?.policy === 'invite'
+        ? 'You will need a new invitation to regain access.'
+        : 'This browser will stay enrolled so you can knock again.';
+      if (!confirm('Stop your access on this network? ' + next)) return;
+    } else if (
       ['device', 'forget', 'deleteUser', 'deleteApp', 'revoke', 'cancel', 'disconnect'].includes(op) &&
       !confirm('Confirm ' + button.textContent.toLowerCase() + '?')
     )
