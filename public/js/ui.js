@@ -422,18 +422,15 @@ function portal(s, preview = false) {
     html +=
       u.policy === 'invite'
         ? '<p>A new invitation is required for the next authorization.</p>' + help
-        : u.expires
-          ? '<details><summary>Renew access</summary>' + renew + '</details>'
-          : renew;
+        : renew;
     html +=
-      (u.expires ? btn('Stop access', 'disconnect', '', 'danger') : '') +
-      '<p><small>Device expires ' +
-      esc(when(u.rememberUntil)) +
-      '</small></p><div class="actions">' +
-      btn('Forget this browser', 'forget', '', 'danger') +
-      '</div>';
+      '<p><small>Device expires ' + esc(when(u.rememberUntil)) + '</small></p>' +
+      '<details class="access-controls"><summary>Manage access</summary>' +
+      (u.expires ? btn('Stop for this network', 'disconnect', '', 'primary stop-network') : '') +
+      btn('Forget this browser', 'forget', '', 'primary forget-browser') +
+      '</details>';
   }
-  if(s.prompt&&!invite&&!preview)html+='<details><summary>Request access</summary>'+
+  if (s.prompt && !u && !invite && !preview) html+='<details><summary>Request access</summary>'+
     form('request','<div class="contact-extra" aria-hidden="true"><label>Leave empty<input name="website" tabindex="-1" autocomplete="off"></label></div>'+field('Email','email','','email','required')+field('Device (optional)','device')+
       field('Message (optional)','message','','text','maxlength="240"')+field(s.prompt,'answer','','text','required'),'Send request')+'</details>';
   gate(b, html, !!u?.expires, preview ? u : false);
