@@ -16,7 +16,7 @@
  */
 /**
  * @typedef {{blocked:boolean, permanent:boolean, country:string|null,
- *   reasons:Array<{name:string,result:string}>}} PolicyResult
+ *   reasons:Array<{name:string,result:string,kind:string,blocks:boolean,detail?:string}>}} PolicyResult
  */
 /**
  * @typedef {PolicyResult & {slug:string, name:string, users:string[], keys:string[],
@@ -26,6 +26,7 @@
 'use strict';
 const {isIP}=require('node:net');
 const geo=require('./geo');
+const dns=require('./domains');
 const core=()=>require('./app');
 let cache;
 /** Compile stored rules on first use in this process. */
@@ -62,12 +63,15 @@ function save(next) {
  * @param {import('./portal').PortalState} state
  * @param {number} [now] - Epoch milliseconds.
  * @param {import('./app').Config} [config] - Shared configuration snapshot.
+ * @param {Map} [details] - Per-report cache for admin-only match explanations.
  * @returns {PolicyResult} Decision before grant checks.
  * @throws {Error} On invalid IP input.
  */
-function decide(ip,scope,state,now=Date.now(),config=core().effective()) {
+function decide(ip,scope,state,now=Date.now(),config=core().effective(),details) {
   if(!isIP(ip)||ip.includes('%')) throw Error('Invalid IP');
   const permanent=core().permanentRules(config.permanent_ips).matches(ip);
+  const domains=scope.startsWith('app:') ? dns.matches(state,ip,scope.slice(4),now) : [];
+  const trusted=permanent || domains.some(d=>d.mode==='trusted');
   const country=geo.country(ip);
   const matches=rules().filter(r=>(!r.until||r.until>now)&&
     (!r.scope||r.scope===scope)&&r.filter.matches(ip));
@@ -77,10 +81,32 @@ function decide(ip,scope,state,now=Date.now(),config=core().effective()) {
     policy.countries.includes(country)===(policy.mode==='deny'))) {
     matches.push({...policy,name:'Country policy'});
   }
-  const reasons=matches.map(r=>({name:r.name,result:r.monitor?'Monitor only':
-    permanent&&!r.override?'Permanent allow wins':r.override?'Deny overrides allows':'Denied'}));
-  // IMPORTANT: Only enforced overrides defeat a permanent allow. Monitor matches remain visible.
-  return {permanent,country,blocked:matches.some(r=>!r.monitor&&(!permanent||r.override)),reasons};
+  const reasons=matches.map(r=>{
+    const blocks = !r.monitor && (!trusted || !!r.override);
+    const reason = {name:r.name, kind:r.filter?'ip':'country', blocks,
+      scope:r.scope || '', enforced:!r.monitor, override:!!r.override,
+      result:r.monitor?'Monitor only':!blocks?(permanent?'Permanent allow wins':'Trusted domain wins'):
+        trusted?'Overrides trusted allows':'Blocked'};
+    if (details && r.filter) {
+      if (!details.has(r)) {
+        // Narrow the matching list only once per rule, even for all-app reports.
+        let entries = r.entries;
+        while (entries.length > 1) {
+          const half = Math.floor(entries.length / 2);
+          const left = entries.slice(0, half);
+          entries = core().permanentRules(left).matches(ip) ? left : entries.slice(half);
+        }
+        details.set(r, entries[0]);
+      }
+      reason.detail = details.get(r) + (r.scope ? ' · This application' : ' · All scopes');
+    } else if (details) {
+      reason.detail = !country ? 'Unknown locations are restricted' :
+        policy.mode === 'allow' ? country + ' is outside the allowed countries' :
+        country + ' is on the blocked list';
+    }
+    return reason;
+  });
+  return {permanent,domains,country,blocked:reasons.some(r=>r.blocks),reasons};
 }
 /**
  * Combine launcher entries and assigned scopes, including API-only applications.
@@ -90,7 +116,7 @@ function decide(ip,scope,state,now=Date.now(),config=core().effective()) {
  */
 function applications(state, config) {
   const names = new Map(state.apps.map(a => [a.slug, a.name]));
-  for (const owner of [...state.users, ...config.users]) {
+  for (const owner of [...state.users, ...config.users, ...(state.domains || [])]) {
     for (const slug of owner.apps) if (!names.has(slug)) names.set(slug, slug);
   }
   return Array.from(names, ([slug, name]) => ({slug, name}))
@@ -110,17 +136,22 @@ function diagnose(ip, app, state) {
   const c = core(), config = c.effective(), now = Date.now();
   const catalog = applications(state, config);
   const grants = c.read('authorizations', []);
-  const activeKeys = config.users.filter(k => grants.some(g => g.digest === k.digest &&
+  const activeKeys = config.users.filter(k => grants.some(g => g.digest === k.digest && g.revision===k.revision &&
     g.ip === ip && g.until > now && g.until <= now + 720 * 3600000));
   // Report grant owners separately from the final decision, even during a pause.
   const { hasGrant } = require('./portal');
+  const details = new Map();
   function inspect({slug, name}) {
-    const result = decide(ip, 'app:' + slug, state, now, config);
+    const result = decide(ip, 'app:' + slug, state, now, config, details);
     const users = state.users.filter(u => hasGrant(state, u, ip, slug)).map(u => u.name);
-    const keys = activeKeys.filter(k => k.apps.includes(slug)).map(k => k.name);
+    const keys = activeKeys.filter(k => dns.scopes(state,k).includes(slug))
+      .map(k => k.uid ? k.name + ' · ' + dns.owner(state,k) : k.name);
     const api = keys.length > 0, portal = users.length > 0;
     return {...result, slug, name, users, keys, api, portal, paused: !!state.paused,
-      allowed: !state.paused && !result.blocked && (result.permanent || api || portal)};
+      countryMode: state.countryPolicy?.mode || 'off',
+      countryMonitor: !!state.countryPolicy?.monitor,
+      allowed: !state.paused && !result.blocked && (result.permanent || api || portal ||
+        result.domains.some(d=>d.mode!=='monitor'))};
   }
   if (app === '*') return {results: catalog.map(inspect), country: geo.country(ip), paused: !!state.paused};
   return inspect(catalog.find(a => a.slug === app) || {slug:app,name:app});

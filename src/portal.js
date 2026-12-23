@@ -68,6 +68,7 @@ const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
 const network=require('./network'), geo=require('./geo');
+const domains=require('./domains');
 const pending=s=>(s.requests||[]).filter(r=>r.until>Date.now());
 const updates = require('./updates');
 const OTP = require('otpauth'),
@@ -443,9 +444,13 @@ function adminInfo(s, management) {
     effective: current.settings,
     activeIPs: current.permanent_ips,
     diagnosticApps: network.applications(s, current),
+    ...domains.info(s),
     keys: c.users.map((k) => {
-      const g = read('authorizations').find((x) => x.digest === k.digest && x.until > Date.now());
-      return { name: k.name, apps: k.apps, ip: g?.ip, until: g?.until };
+      const effective = domains.scopes(s,k);
+      const g = read('authorizations').find((x) => x.digest === k.digest && x.revision===k.revision &&
+        effective.length && x.until > Date.now());
+      return { name:k.name, apps:k.apps, uid:k.uid, inherit:k.inherit, effective,
+        owner:domains.owner(s,k), ip:g?.ip, until:g?.until };
     }),
   };
 }
@@ -898,7 +903,8 @@ function adminAction(s, b, ip, session, key, res) {
       check(app, 'Unknown app');
       check(
         !s.users.some((u) => u.apps.includes(app.slug)) &&
-          !read('config').users.some((k) => k.apps.includes(app.slug)),
+          !read('config').users.some((k) => k.apps.includes(app.slug)) &&
+          !s.domains?.some(d=>d.apps.includes(app.slug)),
         'Unassign this application first',
       );
       s.apps = s.apps.filter((a) => a.id !== b.id);
@@ -951,6 +957,34 @@ function adminAction(s, b, ip, session, key, res) {
     case 'cancel':
       s.invites = s.invites.filter((i) => i.id !== b.id);
       break;
+    case 'dnsSettings':
+      s.dns = domains.settings(b);
+      for (const d of s.domains || []) {
+        Object.assign(d,{records:{},revision:id(),next:0,checked:null});
+      }
+      break;
+    case 'domain': {
+      const d = domains.save(s,b);
+      subject = d.host;
+      result = {domainId:d.id};
+      break;
+    }
+    case 'removeDomain': {
+      const d = s.domains?.find(d=>d.id===b.id);
+      check(d,'Unknown domain');
+      subject = d.host;
+      s.domains = s.domains.filter(d=>d.id!==b.id);
+      break;
+    }
+    case 'editKey': {
+      const config = read('config');
+      const k = config.users.find(k=>k.name===b.id);
+      check(k,'Unknown key');
+      Object.assign(k,domains.permission(s,b),{revision:id()});
+      write('config',validate(config));
+      subject = k.name;
+      break;
+    }
     case 'key': {
       const config = read('config'),
         name = text(b.name, 48);
@@ -959,7 +993,7 @@ function adminAction(s, b, ip, session, key, res) {
         'Use a unique key name without spaces',
       );
       const t = token();
-      config.users.push({ name, digest: hash(t), apps: scopes(b.apps) });
+      config.users.push({ name, digest: hash(t), ...domains.permission(s,b) });
       write('config', validate(config));
       result = { token: t };
       subject = name;
@@ -1209,6 +1243,14 @@ async function handle(req, res, admin, ip, proxy) {
       });
     }
     if (!admin) return reply(res, publicAction(s, b, ip, key, res));
+    if (['resolveDomain','resolveAll','dnsHistory'].includes(b.action)) {
+      check(auth,'Sign in again',401);
+      if (b.action==='dnsHistory')
+        return reply(res,{history:domains.recent(s.dns || domains.defaults).filter(h=>!b.id||h.id===b.id)});
+      if (b.action==='resolveAll') await domains.refreshAll(true);
+      else await domains.refresh(b.id,true);
+      return reply(res,{});
+    }
     if(b.action==='geoUpdate'){
       check(auth,'Sign in again',401);
       try{await geo.update(true);}catch{check(false,'Update failed. Check credentials, connectivity or pending updates.');}
@@ -1225,6 +1267,8 @@ async function handle(req, res, admin, ip, proxy) {
     }
     // Only authenticated requests or the explicit account bootstrap paths may change admin state.
     const result = adminAction(s, b, ip, auth, key, res);
+    if (result.domainId) await domains.refresh(result.domainId,true);
+    if (b.action==='dnsSettings') await domains.refreshAll(true);
     if (result.qr) result.qr = await QR.toDataURL(result.qr);
     return reply(res, result);
   } catch (e) {
@@ -1240,6 +1284,6 @@ async function handle(req, res, admin, ip, proxy) {
     reply(res, { error });
   }
 }
-module.exports = { issueRecovery, securityHeaders, init, handle, allowed, hasGrant, store };
+module.exports = { issueRecovery, securityHeaders, init, handle, allowed, hasGrant, store, log };
 
 // #endregion

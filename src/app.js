@@ -30,6 +30,7 @@ const hash = s => createHash('sha256').update(s).digest('hex');
  * @returns {boolean}
  */
 const valid = s => /^[a-zA-Z0-9_-]{1,48}$/.test(s || '');
+const dnsGrants = require('./domains');
 
 // #region Private JSON storage
 /**
@@ -161,8 +162,9 @@ function manage(op,name,apps) {
   if(op==='list') {
     const grants=read('authorizations',[]);
     for(const k of list) {
-      const g=grants.find(g=>g.digest===k.digest&&g.until>Date.now());
-      console.log(k.name,k.apps.join(','),g?g.ip+' until '+new Date(g.until).toISOString():'inactive');
+      const apps=dnsGrants.scopes(read('portal',{}),k);
+      const g=apps.length && grants.find(g=>g.digest===k.digest&&g.revision===k.revision&&g.until>Date.now());
+      console.log(k.name,apps.join(','),g?g.ip+' until '+new Date(g.until).toISOString():'inactive');
     }
     return;
   }
@@ -197,13 +199,17 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
     const state=portalState();
     // Pause overrides every path, including permanent addresses and automation keys.
     if(state.paused) return [403];
-    const {users,settings,permanent_ips}=effective();
+    const config=effective(), {users,settings}=config;
     const scope=verify&&match?'app:'+match[1]:'public';
-    if(require('./network').decide(ip,scope,state,now).blocked)return [403];
+    const decision=require('./network').decide(ip,scope,state,now,config);
+    if(decision.blocked)return [403];
     // Check the current key list so revoking a key also disables an unexpired grant.
     if(verify) {
       if(!match||method!=='GET') return [403];
-      const active=permanentRules(permanent_ips).matches(ip)||users.some(k=>k.apps.includes(match[1])&&grants.some(g=>g.digest===k.digest&&g.ip===ip&&Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
+      const active=decision.permanent || decision.domains.some(d=>d.mode!=='monitor') ||
+        users.some(k=>dnsGrants.scopes(state,k).includes(match[1])&&grants.some(g=>
+          g.digest===k.digest && g.revision===k.revision && g.ip===ip &&
+          Number.isSafeInteger(g.until)&&g.until>now&&g.until<=now+720*3600000));
       return [active||portalAllowed(ip,match[1],state)?204:403];
     }
     if(method!=='POST'||url!=='/api/v1/knock') return [404];
@@ -212,17 +218,18 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
     if(f.count>=settings.max_failed_attempts) return [429];
     const token=/^Bearer ([a-f0-9]{64})$/i.exec(headers.authorization||'');
     const k=token&&users.find(k=>k.digest===hash(token[1]));
-    if(!k) {
+    const apps=k && dnsGrants.scopes(state,k);
+    if(!apps?.length) {
       if(failures.size>=4096) failures.delete(failures.keys().next().value);
       f.count++; failures.set(ip,f); return [401];
     }
     const until=now+settings.authorization_hours*3600000;
     // A renewal moves one key to a new IP. Other keys retain independent grants.
     const next=grants.filter(g=>g.digest!==k.digest&&g.until>now);
-    next.push({digest:k.digest,ip,until});
+    next.push({digest:k.digest,ip,until,revision:k.revision});
     write('authorizations',next); grants=next;
     console.log(new Date(now).toISOString(),'renewed',k.name);
-    return [200,{expires:new Date(until).toISOString(),applications:k.apps}];
+    return [200,{expires:new Date(until).toISOString(),applications:apps}];
   };
 }
 // #endregion
@@ -245,6 +252,7 @@ function client(peer,allowed,xff) {
 function serve() {
   const portal=require('./portal');
   initialize();portal.init();require('./geo').start();
+  dnsGrants.start();
   const route=engine(Date.now,portal.allowed,portal.store);
   const proxy=process.env.TRUSTED_PROXY || 'ix-traefik-traefik-1';
   for(const port of [9000,9001,9002]) {
