@@ -774,8 +774,11 @@ function adminAction(s, b, ip, session, key, res) {
       break;
     }
     case 'diagnose':
-      check(require('node:net').isIP(b.ip)&&!b.ip.includes('%')&&typeof b.app==='string'&&(b.app==='*'||valid(b.app)),'Enter a valid IP and application ID');
-      return network.diagnose(b.ip,b.app,s);
+      check(typeof b.app==='string' && (b.app==='*'||valid(b.app)), 'Enter a valid application ID');
+      check(b.domainId ? typeof b.domainId==='string' && !b.ip :
+        typeof b.ip==='string' && require('node:net').isIP(b.ip) && !b.ip.includes('%'),
+        'Choose a saved domain or enter a valid IP address');
+      return network.diagnose(b.ip,b.app,s,b.domainId);
     case 'geoConfig': {
       check(!geo.status().busy,'Update in progress');
       const old=read('geo-settings',{});
