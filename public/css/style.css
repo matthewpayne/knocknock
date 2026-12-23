@@ -572,3 +572,79 @@ dialog .row + h3, dialog p + h3 { margin-top: 20px; }
 }
 .health-status.ok { background: #d5f5e5; color: #104e37; }
 .health-status.review { background: #fff0cb; color: #724100; }
+
+/* Read-only network diagnostics */
+.diagnostics { overflow-wrap: anywhere; }
+.diag-app {
+  margin: 12px 0 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.diag-app header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 12px 14px 8px;
+}
+.diag-app h4 { margin: 0; font-size: 1.08rem; }
+.diag-app .pass { --status: #126843; }
+.diag-app .fail { --status: #a62b24; }
+.dark .diag-app .pass { --status: #76e6b2; }
+.dark .diag-app .fail { --status: #ffaaa0; }
+.diag-summary {
+  padding: 9px 14px;
+  font-weight: 650;
+  color: var(--status);
+  background: color-mix(in srgb, var(--status) 8%, var(--paper));
+}
+.diag-check {
+  display: grid;
+  grid-template-columns: 19px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 11px 14px;
+  border-top: 1px solid var(--line);
+  font-size: .92rem;
+}
+.diag-check small { display: block; color: var(--mute); font-size: .85rem; }
+.diag-check b { color: var(--status); font-size: .85rem; }
+.diag-box {
+  display: grid;
+  place-items: center;
+  height: 19px;
+  margin-top: 2px;
+  border: 2px solid;
+  border-radius: 5px;
+  color: var(--status);
+  font: bold 15px/1 system-ui;
+}
+.diag-app { --status: var(--mute); }
+
+.country-selected { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.country-selected button { padding: 5px 10px; font-size: .86rem; }
+.country-options {
+  display: flex;
+  flex-direction: column;
+  max-height: 14rem;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.country-options label:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.country-options [hidden] { display: none; }
+.country-options label:hover, .country-options label:focus-within { background: var(--soft); }
+.country-options input[type=checkbox] { width: 18px; height: 18px; margin: 0; flex-shrink: 0; }
+.country-options p { padding: 0 12px; }
+
+.domain-entry { border-top: 1px solid var(--line); padding: 12px 0; overflow-wrap: anywhere; }
+.domain-entry summary { cursor: pointer; }
+.credential label[hidden] { display: none; }
+.credential fieldset:has(input:disabled) input:disabled { opacity: .55; }

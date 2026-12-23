@@ -519,11 +519,122 @@ function scopes(selected = []) {
     '</fieldset>'
   );
 }
+/** Shared permissions editor for domain and automation credentials. */
+function credentialFields(item) {
+  const users = current.data.users;
+  const choices = {'':'Independent'};
+  for (const u of users) choices[u.id] = esc(u.name + (u.enabled ? '' : ' · Disabled'));
+  if (item.uid && !choices[item.uid]) choices[item.uid] = 'Deleted user · Reassign to resume';
+  return '<div class="credential">' + select('Associated user','uid',item.uid || '',choices) +
+    toggle('Inherit all current and future user applications','inherit',item.inherit ?? true) +
+    scopes(item.apps) + '</div>';
+}
+function syncCredential(f) {
+  const uid = f.elements.uid.value;
+  const user = current.data.users.find(u=>u.id===uid);
+  const inherit = f.elements.inherit;
+  inherit.disabled = !uid;
+  inherit.closest('label').hidden = !uid;
+  for (const box of f.querySelectorAll('input[name=apps]')) {
+    box.disabled = !!uid && (inherit.checked || !user?.apps.includes(box.value));
+    if (uid && inherit.checked) box.checked = !!user?.apps.includes(box.value);
+    if (uid && !user?.apps.includes(box.value)) box.checked = false;
+  }
+  if (f.elements.never) f.elements.expires.disabled = f.elements.never.checked;
+}
+function keyEditor(item={}) {
+  if (!current.data.apps.length) return modal('Create an application first',btn('Add application','editApp'));
+  modal(item.name ? 'Edit key · ' + item.name : 'New automation key',
+    form(item.name ? 'editKey' : 'key', (item.name ?
+      blank('Saving ends the current grant. Renew with the same key to activate the new permissions.') :
+      field('Key name','name','','text','required')) + credentialFields(item),
+      item.name ? 'Save permissions' : 'Generate key', item.name));
+  syncCredential(dialog.querySelector('form'));
+}
+function domainEditor(d={}) {
+  const date = new Date(d.expires || Date.now()+90*86400000);
+  const local = new Date(date.getTime() - date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  modal(d.id ? 'Edit domain' : 'Add domain', form('domain',
+    field('Friendly name','name',d.name,'text','required maxlength="80"') +
+    field('Domain name','host',d.host,'text','required placeholder="home.example.com"') +
+    toggle('Enabled','enabled',d.enabled ?? true) +
+    grid(select('Record type','family',d.family || 'both',{both:'A and AAAA',A:'A · IPv4',AAAA:'AAAA · IPv6'}),
+      select('Access policy','mode',d.mode || 'standard',{standard:'Standard',trusted:'Trusted',monitor:'Monitor only'})) +
+    blank('Standard respects all enforced denials. Trusted bypasses denials unless they override permanent allows. Monitor only records changes without granting access.') +
+    credentialFields(d) +
+    number('Refresh every (minutes, 0 uses DNS TTL)','interval',d.interval || 0,0,1440) +
+    toggle('Allow private addresses (RFC1918 and IPv6 ULA)','private',d.private) +
+    field('Expires in your local time','expires',local,'datetime-local','required') +
+    toggle('Never expires','never',d.expires===null) +
+    blank('Use only hostnames you control. Every matching address shares access. Saving rechecks DNS.'),
+    'Save and resolve',d.id));
+  syncCredential(dialog.querySelector('form'));
+}
+function dnsSettings(c) {
+  return section('Domain resolution',form('dnsSettings',
+    select('DNS resolver','provider',c.provider,{
+      secure:'Encrypted · Cloudflare with Google fallback',
+      system:'Container DNS · standard DNS',custom:'Custom servers · standard DNS'}) +
+    blank('Encrypted mode sends domain lookups to public providers over HTTPS. Use container or custom DNS for private names.') +
+    field('Custom server IPs, comma separated','servers',c.servers.join(', ')) +
+    grid(number('Minimum TTL (minutes)','min',c.min,1,1440),
+      number('Maximum TTL (minutes)','max',c.max,1,1440),
+      number('Retry (minutes)','retry',c.retry,1,1440),
+      number('Failure grace (hours)','grace',c.grace,0,168),
+      number('Max addresses per domain','limit',c.limit,1,256),
+      number('History (days)','retention',c.retention,1,365)) +
+    blank('Saving clears cached domain grants and starts fresh lookups. History keeps up to 1,000 changes.'),
+    'Save DNS settings'));
+}
+function domainRow(d) {
+  const actions = btn('Edit','editDomain',d.id) + btn('Resolve now','resolveDomain',d.id) +
+    btn('History','dnsHistory',d.id) + btn('Delete','removeDomain',d.id,'danger');
+  const counts = ['A','AAAA'].filter(k=>d.records[k]).map(k =>
+    d.records[k].ips.filter(ip=>d.addresses.includes(ip)).length + (k==='A'?' IPv4':' IPv6'));
+  return '<details class="domain-entry"><summary><strong>' + esc(d.name + ' · ' + d.status) +
+    '</strong><br><small>' + esc([d.host,d.owner || 'Independent',d.mode,...counts].join(' · ')) +
+    '</small></summary>' +
+    row('Applications',d.effective.join(', ') || 'None') +
+    row('Expiration',d.expires ? when(d.expires) : 'Never') +
+    row('Next lookup', ['Expired','Disabled','Suspended'].includes(d.status) ? 'Paused' :
+      d.next ? when(d.next) : 'Pending') +
+    Object.entries(d.records).map(([family,r])=>row(family + ' · ' +
+      (r.ips.filter(ip=>d.addresses.includes(ip)).join(', ') || 'No current addresses'),
+      [r.success ? 'Last success ' + when(r.success) : 'No successful lookup',r.error,
+      r.failedAt && r.ips.length && r.validUntil>Date.now() ? 'Grace until ' + when(r.validUntil) : ''].filter(Boolean).join(' · '))).join('') +
+    '<div class="actions">' + actions + '</div></details>';
+}
+function domainsSection(d) {
+  return section('Allow · Domain names',
+    blank('Each resolved address can reach the assigned apps. New entries expire after 90 days unless you choose another date or Never expires.') +
+    '<div class="actions">' + btn('Add domain','editDomain','','primary') + btn('Refresh all','resolveAll') +
+    btn('History','dnsHistory') + '</div>' +
+    (d.domains.map(domainRow).join('') || blank('No domains configured.')));
+}
+function keyRow(x) {
+  return row(x.name + ' · ' + (x.owner || 'Independent'),
+    (x.effective.join(', ') || 'Suspended') + ' · ' + (x.ip ? x.ip + ' until ' + when(x.until) : 'Inactive'),
+    btn('Edit','editKey',x.name) + btn('Revoke','revoke',x.name,'danger'));
+}
+function linkedAccess(u) {
+  const d = current.data;
+  const linked = items=>items.filter(x=>x.uid===u.id);
+  const devices = linked(d.devices), keys = linked(d.keys), domains = linked(d.domains);
+  const live = u.grant?.until>Date.now() && devices.some(x=>x.id===u.grant.device);
+  const ips = new Set([live && u.grant.ip,...keys.map(k=>k.ip),...domains.filter(x=>
+    x.mode!=='monitor' && ['Active','DNS error','Resolving'].includes(x.status)).flatMap(x=>x.addresses)].filter(Boolean));
+  return section('Active grant addresses',blank([...ips].join(', ') || 'None') +
+    blank('Network policies and emergency pause still apply.') +
+    (live ? btn('Disconnect','disconnect',u.id) : '')) +
+    section('Registered devices',devices.map(x=>row(x.name,x.ip,btn('Revoke','device',x.id,'danger'))).join('') || blank('None')) +
+    section('API keys',btn('New linked key','linkedKey',u.id) + keys.map(keyRow).join('')) +
+    section('Domain names',btn('Add linked domain','linkedDomain',u.id) + domains.map(domainRow).join(''));
+}
 /** Edit account permissions and optional PIN changes without displaying stored verifiers. */
 function userForm(u = {}) {
   if (!current.data.apps.length)
     return modal('Create an application first', btn('Add application', 'editApp'));
-  modal(u.id ? 'Edit user' : 'New user', form('user', userFields(u), 'Save user', u.id));
+  modal(u.id ? 'Edit user' : 'New user', form('user', userFields(u), 'Save user', u.id) + (u.id ? linkedAccess(u) : ''));
 }
 
 /** Share account settings between the regular editor and request approval. */
@@ -764,28 +875,170 @@ function diagnosticForm(d) {
       '<option value="?">Other application ID…</option></select></label>') +
       '<div hidden>' + field('Application ID', 'customApp', '', 'text', 'maxlength="48"') + '</div>', 'Run diagnostics'));
 }
+// Store two-letter codes only. Browser region names keep labels local and searchable.
+const regionNames = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' });
+const regionCodes = (
+  'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ ' +
+  'CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR ' +
+  'GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT ' +
+  'JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY ' +
+  'MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ ' +
+  'OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ ' +
+  'TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW'
+).split(' ');
+function countryLabel(code) {
+  if (!/^[A-Z]{2}$/.test(code)) return 'Unknown location';
+  return (regionNames.of(code) || 'Unknown region') + ' (' + code + ')';
+}
+function countryPicker(selected) {
+  const codes = [...new Set([...regionCodes, ...selected])];
+  const labels = new Map(codes.map(code => [code, countryLabel(code)]));
+  codes.sort((a, b) => labels.get(a).localeCompare(labels.get(b), 'en'));
+  return '<div class="country-picker"><label>Search countries or territories' +
+    '<input type="search" autocomplete="off" placeholder="Canada or CA"></label>' +
+    '<div class="country-selected" aria-live="polite"></div>' +
+    '<div class="country-options" role="group" aria-label="Countries and territories">' +
+    codes.map(code => '<label><input type="checkbox" name="countries" value="' + esc(code) + '"' +
+      (selected.includes(code) ? ' checked' : '') + '>' + esc(labels.get(code)) + '</label>').join('') +
+    '<p hidden role="status">No countries found</p></div></div>';
+}
+function renderSelectedCountries(picker) {
+  const buttons = Array.from(picker.querySelectorAll('input:checked'), input => {
+    const button = document.createElement('button');
+    const label = countryLabel(input.value);
+    button.type = 'button';
+    button.dataset.removeCountry = input.value;
+    button.setAttribute('aria-label', 'Remove ' + label);
+    button.textContent = label + ' ×';
+    return button;
+  });
+  const selected = picker.querySelector('.country-selected');
+  if (buttons.length) selected.replaceChildren(...buttons);
+  else selected.textContent = 'No countries selected';
+}
+document.addEventListener('input', ({target}) => {
+  if (!target.matches('.country-picker input[type=search]')) return;
+  const list = target.closest('.country-picker').querySelector('.country-options');
+  const normalize = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const query = normalize(target.value.trim());
+  let count = 0;
+  for (const label of list.querySelectorAll('label')) {
+    const exact = label.firstChild.value.toLowerCase() === query;
+    label.hidden = !normalize(label.textContent).includes(query);
+    label.style.order = exact ? '-1' : '';
+    if (!label.hidden) count++;
+  }
+  list.querySelector('p').hidden = count > 0;
+  list.scrollTop = 0;
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.target.matches('.country-picker input[type=search]')) event.preventDefault();
+});
+document.addEventListener('change', ({target}) => {
+  if (!target.matches('.country-picker input[type=checkbox]')) return;
+  renderSelectedCountries(target.closest('.country-picker'));
+});
+document.addEventListener('click', ({target}) => {
+  const button = target.closest('[data-remove-country]');
+  if (!button) return;
+  const picker = button.closest('.country-picker');
+  const input = [...picker.querySelectorAll('input:checked')].find(i => i.value === button.dataset.removeCountry);
+  if (input) input.click();
+  picker.querySelector('input[type=search]').focus();
+});
+
 /** Group decisions by outcome and show grant sources without implying identity. */
 function diagnosticResults(ip, result) {
   const apps = result.results || [result];
-  const allowed = apps.filter(a => a.allowed);
-  const denied = apps.filter(a => !a.allowed);
-  function application(a) {
-    const details = [];
-    if (a.paused) details.push('Emergency pause');
-    if (a.permanent) details.push('Permanent IP allow');
-    if (a.users.length) details.push('Portal users · ' + a.users.join(', '));
-    if (a.keys.length) details.push('API keys · ' + a.keys.join(', '));
-    if (!a.permanent && !a.users.length && !a.keys.length) details.push('No active grant');
-    for (const rule of a.reasons) details.push(rule.name + ' · ' + rule.result);
-    return row(a.name === a.slug ? a.slug : a.name + ' · ' + a.slug, details.join(' / '));
+  const first = apps[0];
+  if (!first) return modal('Application access', row(ip, countryLabel(result.country)) +
+    blank('No configured applications. Add one in Apps or enter an application ID.'));
+
+  function checkLine(checked, title, detail, status, tone = '') {
+    return '<div class="diag-check ' + tone + '">' +
+      '<span class="diag-box" aria-hidden="true">' + (checked ? '✓' : '') + '</span>' +
+      '<div><strong>' + esc(title) + '</strong><small>' + esc(detail) + '</small></div>' +
+      '<b>' + esc(status) + '</b></div>';
   }
-  const list = (title, items) => '<h3>' + title + ' (' + items.length + ')</h3>' +
-    (items.map(application).join('') || blank('None'));
-  modal(result.results ? 'Application access' : result.allowed ? 'Allowed' : 'Denied',
-    row(ip, result.country || 'Country unknown') +
-    (apps.length ? list('Allowed', allowed) + list('Denied', denied) +
-      blank('Names show active grants for this IP. A shared IP cannot identify the person making a request.') :
-      blank('No configured applications. Add one in Apps or enter an application ID.')));
+  function match(r) {
+    const title = r.kind === 'ip' ? 'Deny IP · ' + r.name : 'Country policy';
+    const scope = r.scope ? ' · ' + r.scope.slice(4) : '';
+    const mode = !r.enforced ? 'Monitor only' : !r.blocks ? 'Enforced · ' + r.result :
+      r.override ? 'Enforced · Overrides permanent and trusted allows' : 'Enforced';
+    const detail = r.kind === 'country' && first.country ?
+      r.detail.replace(/^[A-Z]{2}\b/, countryLabel(first.country)) : r.detail;
+    return checkLine(true, title + scope, detail + ' · ' + mode,
+      r.blocks ? 'BLOCK' : 'Matched', r.blocks ? 'fail' : '');
+  }
+  const globalRules = first.reasons.filter(r => r.kind === 'ip' && !r.scope);
+  const country = first.reasons.find(r => r.kind === 'country');
+  const countryMode = first.countryMode === 'off' ? 'Off' :
+    (first.countryMode === 'allow' ? 'Allow list' : 'Deny list') +
+    (first.countryMonitor ? ' · Monitor only' : ' · Enforced');
+  const dnsMatches = [...new Set(apps.flatMap(a => a.domains.map(d =>
+    [d.host,d.mode,d.owner].filter(Boolean).join(' · '))))];
+  const mixedTrust = apps.some(a => a.domains.some(d=>d.mode==='trusted')) &&
+    apps.some(a => !a.domains.some(d=>d.mode==='trusted'));
+  const globalMatch = r => mixedTrust && r.enforced && !r.override && !first.permanent ?
+    checkLine(true,r.name,'Enforced · See individual application results','Matched') : match(r);
+  const checks = checkLine(first.permanent, 'Permanent IP allow',
+    first.permanent ? 'IP or CIDR matched' : 'No matching address or range',
+    first.permanent ? 'Matched' : 'No match', first.permanent ? 'pass' : '') +
+    checkLine(!!dnsMatches.length,'Domain name allow',dnsMatches.join(' / ') || 'No matching DNS address',
+      dnsMatches.length ? 'Matched' : 'No match') +
+    (globalRules.map(globalMatch).join('') || checkLine(false, 'Deny IP', 'All-app rules', 'No match')) +
+    (country ? globalMatch(country) : checkLine(false, 'Country policy', countryMode,
+      first.countryMode === 'off' ? 'Off' : 'No match')) +
+    checkLine(first.paused, 'Emergency pause', 'All applications', first.paused ? 'BLOCK' : 'Off',
+      first.paused ? 'fail' : '');
+
+  // A trusted domain may bypass a global rule for only a subset of applications.
+  const universal = r => r.blocks && (!mixedTrust || r.override);
+  const blockers = globalRules.filter(universal).map(r => 'IP rule “' + r.name + '”');
+  if (country && universal(country)) blockers.push('Country policy');
+  if (first.paused) blockers.push('Emergency pause');
+  const hasAccessSource = a => a.permanent || a.users.length || a.keys.length || a.domains.some(d=>d.mode!=='monitor');
+  const relevant = apps.filter(a => hasAccessSource(a) || a.reasons.some(r => r.scope || r.blocks));
+  function application(a) {
+    const grants = [];
+    if (a.permanent) grants.push('Permanent IP allow');
+    for (const d of a.domains) if (d.mode!=='monitor')
+      grants.push(['DNS',d.name,d.host,d.owner].filter(Boolean).join(' · '));
+    for (const name of a.users) grants.push('Portal user · ' + name);
+    for (const name of a.keys) grants.push('API key · ' + name);
+    const scoped = a.reasons.filter(r => r.scope || (mixedTrust && r.enforced && !r.override));
+    return '<article class="diag-app"><header><h4>' + esc(a.name) + '</h4>' +
+      (a.name === a.slug ? '' : '<small>' + esc(a.slug) + '</small>') + '</header>' +
+      scoped.map(match).join('') +
+      checkLine(!!grants.length, 'Access source', grants.join(' / ') || 'No active grant',
+        grants.length ? 'Present' : 'Missing', grants.length ? 'pass' : 'fail') +
+      '<div class="diag-summary ' + (a.allowed ? 'pass' : 'fail') + '">Result · ' +
+      (a.allowed ? 'ALLOW' : 'BLOCK') + '</div></article>';
+  }
+  const allowed = apps.filter(a => a.allowed).length;
+  const verdict = !allowed ? 'BLOCK' : allowed === apps.length ? 'ALLOW' : 'MIXED';
+  const noGrant = apps.length - relevant.length;
+  let access = '';
+  let summary = allowed + ' of ' + apps.length + ' allowed';
+  if (blockers.length) {
+    summary = blockers.join(' · ') + '. This IP is blocked for every application.';
+  } else if (!relevant.length) {
+    summary = 'Network checks passed. No permanent allow or active grant for ' +
+      (apps.length === 1 ? first.name : 'any checked application') + ' at this IP.';
+  } else {
+    access = '<h3>Applications and grants</h3>' +
+      blank('Grants apply to this IP. Anyone sharing it can reach an allowed app’s sign-in page.') +
+      relevant.map(application).join('') +
+      (noGrant ? blank('Blocked without an active grant · ' +
+        apps.filter(a => !relevant.includes(a)).map(a => a.name).join(', ')) : '');
+  }
+  modal('Network diagnostics', '<div class="diagnostics">' +
+    row(ip, 'Country · ' + countryLabel(result.country)) +
+    '<h3>Network checks</h3>' + blank('A checkmark means the condition matched. Only BLOCK prevents access.') +
+    '<div class="diag-app">' + checks + '</div>' + access +
+    '<div class="diag-app"><div class="diag-summary ' + (allowed === apps.length ? 'pass' : 'fail') +
+    '"><strong>Result · ' + verdict + '</strong><div>' + esc(summary) + '</div></div></div>' +
+    blank('These checks cover knocknock only. They do not test UniFi, Traefik or the application itself.') + '</div>');
 }
 // #endregion
 
@@ -904,18 +1157,9 @@ function panel(d) {
       );
     case 'API keys':
       return section(
-        'Independent automation keys',
-        blank('Each key keeps its own authorized IP. Revocation is permanent.') +
-          btn('New key', 'newKey', '', 'primary') +
-          d.keys
-            .map((x) =>
-              row(
-                x.name,
-                x.apps.join(', ') + ' · ' + (x.ip ? x.ip + ' until ' + when(x.until) : 'Inactive'),
-                btn('Revoke', 'revoke', x.name, 'danger'),
-              ),
-            )
-            .join(''),
+        'Automation keys',
+        blank('Keys can be independent or inherit a user’s permissions. Each key keeps its own address.') +
+          btn('New key', 'newKey', '', 'primary') + d.keys.map(keyRow).join(''),
       );
     case 'Access': {
       const p = d.countryPolicy || {};
@@ -951,6 +1195,7 @@ function panel(d) {
                 ' min',
             ),
         ) +
+        domainsSection(d) +
         section('Deny · IPs and networks',
           blank('Enforced rules block matching traffic, including temporary grants. Permanent allows take priority unless Override is on. Monitoring shows matches in diagnostics without blocking.') +
           '<div class="actions">' + btn('Block IP or CIDR', 'newBlock', '', 'primary') +
@@ -958,7 +1203,7 @@ function panel(d) {
           (d.blocks.map(networkRow).join('') || blank('No deny rules configured.'))) +
         section('Country rules',blank('Applies to the portal, API and all protected apps. Manage the country database in Settings. Disabled policies have no effect.')+
           form('countryPolicy',select('Policy','mode',p.mode||'off',{off:'Disabled',allow:'Allow only selected countries',deny:'Block selected countries'})+
-          field('Two-letter codes, separated by commas','countries',p.countries?.join(', ')||'CA')+
+          countryPicker(p.countries || ['CA'])+
           toggle('Block unknown locations','unknown',p.unknown??true)+enforcement(!p.monitor && !!p.mode, 'country rules')+
           toggle('Override permanent allows','override',p.override),'Save country policy'))
       );
@@ -994,6 +1239,7 @@ function panel(d) {
           field('Challenge shown to visitors','prompt',d.requestGate.prompt||'What is our shared word?')+
           field('Answer (blank keeps current answer)','answer','','password','autocomplete="new-password"'),'Save form')),
         'Network diagnostics': diagnosticForm(d),
+        'DNS': dnsSettings(d.dns),
         'Country database': section('Country database · GeoLite2',row(g.build?'Database installed '+when(g.build):'No database installed',
         (g.error?'Update failed · ':'')+'Last attempt '+when(g.last),btn('Update now','geoUpdate'))+
         form('geoConfig',grid(field('MaxMind account ID','account',g.account),field('License key (blank keeps saved key)','secret','','password','autocomplete="new-password"'))+
@@ -1063,7 +1309,7 @@ function admin(d) {
     btn('Sign out', 'logout') +
     '</div></header><main>' +
     (d.paused
-      ? '<div class="paused" role="alert"><strong>All protected access is paused</strong><br>Permanent IPs, user grants and API keys are blocked. Administration remains available.</div>'
+      ? '<div class="paused" role="alert"><strong>All protected access is paused</strong><br>Permanent IPs, domains, user grants and API keys are blocked. Administration remains available.</div>'
       : '') +
     '<nav>' +
     tabs.map((t) => btn(t==='Requests'&&d.requests.length?t+' ('+d.requests.length+')':t, 'tab', t, t === tab ? 'active' : '')).join('') +
@@ -1073,6 +1319,7 @@ function admin(d) {
     panel(d) +
     '</main>';
   root.querySelectorAll('.palette').forEach(previewPalette);
+  root.querySelectorAll('.country-picker').forEach(renderSelectedCountries);
   if (tab === 'Overview' && d.build) void updateStatus();
 }
 // #endregion
@@ -1141,6 +1388,7 @@ async function imageData(fd, k, previous = '') {
 // #region Delegated form and button events
 document.addEventListener('change', async (event) => {
   const control = event.target;
+  if (control.form?.querySelector('.credential') && ['uid','inherit','never'].includes(control.name)) syncCredential(control.form);
   if (control.form?.dataset.action === 'diagnose' && control.name === 'app') {
     const custom = control.form.elements.customApp;
     custom.required = control.value === '?';
@@ -1195,6 +1443,12 @@ document.addEventListener('submit', async (e) => {
     for (const input of f.querySelectorAll('input[type=number]')) b[input.name] = Number(input.value);
     for (const k of ['enabled', 'disable', 'newTab', 'resetPin']) b[k] = fd.has(k);
     b.apps = fd.getAll('apps');
+    if (['domain','key','editKey'].includes(action)) b.inherit = fd.has('inherit');
+    if (action === 'domain') {
+      b.never = fd.has('never');
+      b.private = fd.has('private');
+      if (!b.never) b.expires = new Date(b.expires).getTime();
+    }
     if (action === 'enroll') b.invite = invite;
     if (action === 'access')
       b.settings = { authorization_hours: b.hours, max_failed_attempts: b.limit, lockout_minutes: b.lock };
@@ -1217,6 +1471,7 @@ document.addEventListener('submit', async (e) => {
       delete b.background;
     }
     for(const k of ['override','monitor','automatic','verified','unknown']) b[k]=fd.has(k);
+    if (action === 'countryPolicy') b.countries = fd.getAll('countries').join(',');
     if (action === 'block' || action === 'countryPolicy') b.monitor = !fd.has('enforced');
     if (action === 'block' && fd.get('hours') === '') delete b.hours;
     if(action==='uploadGeo'){
@@ -1328,13 +1583,17 @@ document.addEventListener('click', async (e) => {
     if (op === 'refresh') return await refresh();
     if (op === 'editApp') return appForm(d.apps.find((a) => a.id === id));
     if (op === 'editUser') return userForm(d.users.find((u) => u.id === id));
-    if (op === 'newKey')
-      return d.apps.length
-        ? modal(
-            'New automation key',
-            form('key', field('Key name', 'name', '', 'text', 'required') + scopes(), 'Generate key'),
-          )
-        : modal('Create an application first', btn('Add application', 'editApp'));
+    if (op === 'newKey') return keyEditor();
+    if (op === 'editKey') return keyEditor(d.keys.find(k=>k.name===id));
+    if (op === 'linkedKey') return keyEditor({uid:id});
+    if (op === 'linkedDomain') return domainEditor({uid:id});
+    if (op === 'editDomain') return domainEditor(d.domains.find(x=>x.id===id));
+    if (op === 'dnsHistory') {
+      const {history} = await api(op,{id});
+      return modal('DNS changes',history.map(h=>row(h.host + ' · ' + when(h.at),
+        (h.before.join(', ') || 'None') + ' → ' + (h.after.join(', ') || 'None'))).join('') || blank('No address changes recorded.'));
+    }
+    if (op === 'removeDomain' && !confirm('Delete this domain and stop granting access?')) return;
     if (op === 'layout') {
       const list = button.closest('section').querySelector('.launcher').classList.toggle('list');
       button.textContent = list ? 'Grid view' : 'List view';
@@ -1358,8 +1617,8 @@ document.addEventListener('click', async (e) => {
     if (op === 'pause' || op === 'resume') {
       const question =
         op === 'pause'
-          ? 'Block new requests to every Knocknock-protected app, including permanent IPs and API renewals? Existing streams may continue. Administration stays available.'
-          : 'Resume access for permanent IPs and all unexpired grants?';
+          ? 'Block new requests to every Knocknock-protected app, including permanent IPs, domains and API renewals? Existing streams may continue. Administration stays available.'
+          : 'Resume access for permanent IPs, domains and all unexpired grants?';
       if (!confirm(question)) return;
       await api(op);
       return await refresh();
@@ -1395,6 +1654,7 @@ document.addEventListener('click', async (e) => {
     )
       return;
     await api(op, { id, name: id });
+    if (dialog.open) dialog.close();
     await refresh();
   } catch (err) {
     problem(err);

@@ -56,3 +56,39 @@ Set `ADMIN_CIDRS` to the smallest set of trusted administrator addresses or subn
 The breadth warning uses prefixes shorter than /24 for IPv4 and /64 for IPv6. It is advisory. Access still requires both a private client IP and a match in the configured list. Empty or malformed configuration can prevent access. Keep a separate console recovery path and check the container logs if sign-in is unavailable.
 
 The trusted peer is the immediate proxy whose address matched the configured proxy DNS lookup. The administrator IP comes from the final forwarded address. Extra entries can indicate another proxy. One entry alone does not prove a direct path. Compare the displayed client address with the workstation you used. HTTPS reflects the forwarded protocol and does not validate certificates or backend transport. Verify firewall and router restrictions separately.
+
+## Allow · Domain names
+
+In **Access → Allow · Domain names**, add a hostname you control and select its applications. Each accepted A or AAAA record grants access to the matching source IP. All clients sharing that IP may reach the app. Avoid shared hosting, proxies, CDN names and hostnames controlled by someone else. Keep each application's own sign-in enabled.
+
+- **Standard** applies all enforced IP and country rules.
+- **Trusted** gives the assigned apps the same precedence as a permanent IP. Denials with override enabled still apply.
+- **Monitor only** records answers and history without granting access.
+
+Emergency pause wins in every mode. DNS entries apply to application checks. They do not bypass portal authentication or publish a new Traefik route. Use Network diagnostics to see which entries match an IP. A separate permanent allow or active grant may still give access after a DNS entry expires.
+
+New entries expire after 90 days. Choose another local date and time or select **Never expires** for a stable hostname. Expiration is absolute and resolution does not extend it. A stale DDNS record that continues to resolve counts as a successful answer. Set a short expiration if ownership could change.
+
+Expand an entry for record details, **Resolve now**, and address history. **Refresh all** checks enabled, unexpired entries with eligible applications. The existing data volume holds settings and cached records in portal.json, automation permissions in config.json and changes in dns-history.json. Keep these files private and back them up together.
+
+### Settings → DNS
+
+Encrypted DNS uses Cloudflare over HTTPS and retries Google on provider errors. An empty successful response or a missing name removes the previous answers for that record family immediately. There is no automatic plaintext fallback. Container and custom DNS use standard DNS and are useful for internal names. Selecting the public option sends queried names to public providers. Use custom DNS server IPs only from trusted sources.
+
+| Setting | Default |
+|---|---|
+| Record families | A and AAAA |
+| Automatic refresh | Shortest TTL bounded by 5 and 60 minutes |
+| Manual interval | Enter 1–1440 minutes per domain, or 0 for automatic |
+| Transient failure retry | 5 minutes |
+| Maximum failure grace | 24 hours |
+| Maximum usable addresses | 32 per name across both families |
+| History | 90 days, up to 1,000 changes |
+
+The scheduler checks due lookups every ten seconds. A timeout can retain the previous answers for the affected family until the grace deadline. Repeated errors never extend that deadline. Set grace to zero to fail closed immediately. Exceeding the address limit suspends the entire answer. Private RFC1918 and IPv6 ULA addresses require explicit opt-in. Loopback, link-local and other special-purpose ranges stay excluded. Saving resolver settings clears cached grants and starts fresh lookups.
+
+### Linked API keys and domains
+
+Use **Users → Edit** to review devices, grant addresses, keys and domains. Use **API keys → Edit** to associate an existing key. Independent credentials have their own application list. A linked credential inherits all current and future assignments or only the selected subset still assigned to that user. Disabling or deleting the user suspends linked access. Re-enabling the same user can restore unexpired grants. A new account with the same name does not inherit old credentials.
+
+Editing a key ends its current grant. Renew using the same secret. Revoke the credential entirely if the holder should no longer use it. Existing keys remain independent until edited.
