@@ -896,16 +896,25 @@ function countryPicker(selected) {
   codes.sort((a, b) => labels.get(a).localeCompare(labels.get(b), 'en'));
   return '<div class="country-picker"><label>Search countries or territories' +
     '<input type="search" autocomplete="off" placeholder="Canada or CA"></label>' +
-    '<div class="country-selected" aria-live="polite">' + selectedCountries(selected) + '</div>' +
+    '<div class="country-selected" aria-live="polite"></div>' +
     '<div class="country-options" role="group" aria-label="Countries and territories">' +
     codes.map(code => '<label><input type="checkbox" name="countries" value="' + esc(code) + '"' +
       (selected.includes(code) ? ' checked' : '') + '>' + esc(labels.get(code)) + '</label>').join('') +
     '<p hidden role="status">No countries found</p></div></div>';
 }
-function selectedCountries(codes) {
-  return codes.length ? codes.map(code => '<button type="button" data-remove-country="' + esc(code) +
-    '" aria-label="Remove ' + esc(countryLabel(code)) + '">' + esc(countryLabel(code)) + ' ×</button>').join('') :
-    'No countries selected';
+function renderSelectedCountries(picker) {
+  const buttons = Array.from(picker.querySelectorAll('input:checked'), input => {
+    const button = document.createElement('button');
+    const label = countryLabel(input.value);
+    button.type = 'button';
+    button.dataset.removeCountry = input.value;
+    button.setAttribute('aria-label', 'Remove ' + label);
+    button.textContent = label + ' ×';
+    return button;
+  });
+  const selected = picker.querySelector('.country-selected');
+  if (buttons.length) selected.replaceChildren(...buttons);
+  else selected.textContent = 'No countries selected';
 }
 document.addEventListener('input', ({target}) => {
   if (!target.matches('.country-picker input[type=search]')) return;
@@ -927,9 +936,7 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('change', ({target}) => {
   if (!target.matches('.country-picker input[type=checkbox]')) return;
-  const picker = target.closest('.country-picker');
-  picker.querySelector('.country-selected').innerHTML =
-    selectedCountries([...picker.querySelectorAll('input:checked')].map(input => input.value));
+  renderSelectedCountries(target.closest('.country-picker'));
 });
 document.addEventListener('click', ({target}) => {
   const button = target.closest('[data-remove-country]');
@@ -1312,6 +1319,7 @@ function admin(d) {
     panel(d) +
     '</main>';
   root.querySelectorAll('.palette').forEach(previewPalette);
+  root.querySelectorAll('.country-picker').forEach(renderSelectedCountries);
   if (tab === 'Overview' && d.build) void updateStatus();
 }
 // #endregion
