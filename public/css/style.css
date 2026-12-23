@@ -648,3 +648,19 @@ dialog .row + h3, dialog p + h3 { margin-top: 20px; }
 .domain-entry summary { cursor: pointer; }
 .credential label[hidden] { display: none; }
 .credential fieldset:has(input:disabled) input:disabled { opacity: .55; }
+form[data-action="diagnose"] label[hidden] { display: none; }
+.user-links {
+  margin: 0 0 16px;
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 0 14px;
+}
+.user-links > summary, .user-group > summary {
+  padding: 11px 0;
+  font-weight: 650;
+  color: var(--ink);
+}
+.user-links > summary small { margin-left: 8px; font-weight: 400; }
+.user-group { margin: 0; border-top: 1px solid var(--line); }
+.user-group[open] { padding-bottom: 12px; }
+.user-links .user-group { margin-left: 12px; }

@@ -128,32 +128,49 @@ function applications(state, config) {
  * @param {string} ip
  * @param {string} app - One application ID or "*" for all known scopes.
  * @param {import('./portal').PortalState} state
- * @returns {DiagnosticResult|DiagnosticReport}
+ * @param {string} [domainId] - Check cached addresses of this saved domain instead of one IP.
+ * @returns {DiagnosticResult|DiagnosticReport|object}
  * @example
  * diagnose('192.0.2.10', '*', state);
  */
-function diagnose(ip, app, state) {
+function diagnose(ip, app, state, domainId) {
   const c = core(), config = c.effective(), now = Date.now();
   const catalog = applications(state, config);
   const grants = c.read('authorizations', []);
-  const activeKeys = config.users.filter(k => grants.some(g => g.digest === k.digest && g.revision===k.revision &&
-    g.ip === ip && g.until > now && g.until <= now + 720 * 3600000));
-  // Report grant owners separately from the final decision, even during a pause.
-  const { hasGrant } = require('./portal');
-  const details = new Map();
-  function inspect({slug, name}) {
-    const result = decide(ip, 'app:' + slug, state, now, config, details);
-    const users = state.users.filter(u => hasGrant(state, u, ip, slug)).map(u => u.name);
-    const keys = activeKeys.filter(k => dns.scopes(state,k).includes(slug))
-      .map(k => k.uid ? k.name + ' · ' + dns.owner(state,k) : k.name);
-    const api = keys.length > 0, portal = users.length > 0;
-    return {...result, slug, name, users, keys, api, portal, paused: !!state.paused,
-      countryMode: state.countryPolicy?.mode || 'off',
-      countryMonitor: !!state.countryPolicy?.monitor,
-      allowed: !state.paused && !result.blocked && (result.permanent || api || portal ||
-        result.domains.some(d=>d.mode!=='monitor'))};
+  if (domainId) {
+    const domain = dns.info(state).domains.find(d=>d.id===domainId);
+    if (!domain) throw Object.assign(Error('Domain no longer exists. Refresh the page.'),{status:400});
+    const targets = app==='*' ? catalog : [{slug:app,name:app}];
+    // A summary avoids repeating full rule details across a multi-address record.
+    const addresses = [...new Set(domain.addresses)].map(address=>{
+      const inspect = inspector(address);
+      const allowed = targets.filter(target=>inspect(target).allowed).length;
+      return {ip:address,country:geo.country(address),allowed,total:targets.length};
+    });
+    return {host:domain.host,name:domain.name,status:domain.status,mode:domain.mode,
+      checked:domain.checked,addresses};
   }
+  const inspect = inspector(ip,new Map());
   if (app === '*') return {results: catalog.map(inspect), country: geo.country(ip), paused: !!state.paused};
   return inspect(catalog.find(a => a.slug === app) || {slug:app,name:app});
+
+  function inspector(ip,details) {
+    const activeKeys = config.users.filter(k => grants.some(g => g.digest === k.digest && g.revision===k.revision &&
+      g.ip === ip && g.until > now && g.until <= now + 720 * 3600000));
+    // Report grant owners separately from the final decision, even during a pause.
+    const { hasGrant } = require('./portal');
+    return function inspect({slug, name}) {
+      const result = decide(ip, 'app:' + slug, state, now, config, details);
+      const users = state.users.filter(u => hasGrant(state, u, ip, slug)).map(u => u.name);
+      const keys = activeKeys.filter(k => dns.scopes(state,k).includes(slug))
+        .map(k => k.uid ? k.name + ' · ' + dns.owner(state,k) : k.name);
+      const api = keys.length > 0, portal = users.length > 0;
+      return {...result, slug, name, users, keys, api, portal, paused: !!state.paused,
+        countryMode: state.countryPolicy?.mode || 'off',
+        countryMonitor: !!state.countryPolicy?.monitor,
+        allowed: !state.paused && !result.blocked && (result.permanent || api || portal ||
+          result.domains.some(d=>d.mode!=='monitor'))};
+    };
+  }
 }
 module.exports={list,save,decide,diagnose,applications};

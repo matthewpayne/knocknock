@@ -336,6 +336,14 @@ async function test() {
     const {domainId} = await admin('domain',domain);
     const saved = (await admin('state')).data.domains[0];
     assert.equal(saved.addresses.length,3);
+    const snapshot = portal.store();
+    const report = await admin('diagnose',{domainId,app:'*'});
+    assert.deepEqual(report.addresses.map(a=>a.ip).sort(),saved.addresses.slice().sort());
+    assert.ok(report.addresses.every(a=>a.allowed===1));
+    assert.deepEqual(portal.store(),snapshot);
+    await admin('diagnose',{domainId:'missing',app:'*'},400);
+    await admin('diagnose',{domainId,ip,app:'*'},400);
+    await endpoint('admin',lan,'signed-out')('diagnose',{domainId,app:'*'},401);
     assert.ok(saved.expires > Date.now()+89*86400000);
     assert.equal(verify(address),204);
     assert.equal(verify('2606:4700:4700::1111'),204);
@@ -345,6 +353,9 @@ async function test() {
     assert.equal(diag.domains[0].owner,'Alex');
     assert.equal(diag.allowed,true);
     await admin('block',{name:'deny',scope:'',entries:address});
+    const mixed = await admin('diagnose',{domainId,app:'media'});
+    assert.equal(mixed.addresses.find(a=>a.ip===address).allowed,0);
+    assert.ok(mixed.addresses.filter(a=>a.ip!==address).every(a=>a.allowed===1 && a.total===1));
     assert.equal(verify(address),403);
     await admin('domain',{...domain,id:domainId,mode:'trusted',never:true});
     assert.equal(verify(address),204);
@@ -375,6 +386,7 @@ async function test() {
     assert.equal(verify(address),403);
     assert.equal(verify('1.1.1.1'),403);
     await admin('removeDomain',{id:domainId});
+    await admin('diagnose',{domainId,app:'*'},400);
     await admin('revoke',{name:'linked'});
   } finally { global.fetch = priorFetch; }
   assert.equal((await roam('state',hint)).deviceHint,undefined);

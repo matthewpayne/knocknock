@@ -616,19 +616,42 @@ function keyRow(x) {
     (x.effective.join(', ') || 'Suspended') + ' · ' + (x.ip ? x.ip + ' until ' + when(x.until) : 'Inactive'),
     btn('Edit','editKey',x.name) + btn('Revoke','revoke',x.name,'danger'));
 }
-function linkedAccess(u) {
-  const d = current.data;
+function linkedAccess(u, d = current.data, inline = false) {
   const linked = items=>items.filter(x=>x.uid===u.id);
-  const devices = linked(d.devices), keys = linked(d.keys), domains = linked(d.domains);
-  const live = u.grant?.until>Date.now() && devices.some(x=>x.id===u.grant.device);
-  const ips = new Set([live && u.grant.ip,...keys.map(k=>k.ip),...domains.filter(x=>
-    x.mode!=='monitor' && ['Active','DNS error','Resolving'].includes(x.status)).flatMap(x=>x.addresses)].filter(Boolean));
-  return section('Active grant addresses',blank([...ips].join(', ') || 'None') +
-    blank('Network policies and emergency pause still apply.') +
-    (live ? btn('Disconnect','disconnect',u.id) : '')) +
-    section('Registered devices',devices.map(x=>row(x.name,x.ip,btn('Revoke','device',x.id,'danger'))).join('') || blank('None')) +
-    section('API keys',btn('New linked key','linkedKey',u.id) + keys.map(keyRow).join('')) +
-    section('Domain names',btn('Add linked domain','linkedDomain',u.id) + domains.map(domainRow).join(''));
+  const devices = linked(d.devices), keys = linked(d.keys), domains = linked(d.domains), invites = linked(d.invites);
+  const live = u.enabled && u.grant?.until>Date.now() && devices.find(x=>x.id===u.grant.device);
+  const ips = new Map();
+  function add(ip, source) {
+    if (!ip || !u.enabled) return;
+    if (!ips.has(ip)) ips.set(ip, []);
+    ips.get(ip).push(source);
+  }
+  if (live) add(u.grant.ip,'Browser · ' + live.name + ' until ' + when(u.grant.until));
+  for (const k of keys) add(k.ip,'API key · ' + k.name + ' until ' + when(k.until));
+  for (const x of domains) {
+    if (x.mode==='monitor' || !['Active','DNS error','Resolving'].includes(x.status)) continue;
+    for (const ip of x.addresses) add(ip,'DNS · ' + x.host);
+  }
+  const group = (title,count,body) => '<details class="user-group"><summary>' + title +
+    ' (' + count + ')</summary>' + (body || blank('None')) + '</details>';
+  const groups =
+    group('Applications',u.apps.length,u.apps.map(slug=>{
+      const app = d.apps.find(a=>a.slug===slug);
+      return row(app?.name || slug, slug + (app && !app.enabled ? ' · Hidden from launcher' : ''));
+    }).join('')) +
+    group('Registered devices',devices.length,devices.map(x=>row(x.name,
+      x.ip + ' · Last used ' + when(x.last) + ' · Expires ' + when(x.until),btn('Revoke','device',x.id,'danger'))).join('')) +
+    group('API keys',keys.length,btn('New linked key','linkedKey',u.id) + keys.map(keyRow).join('')) +
+    group('Domain names',domains.length,btn('Add linked domain','linkedDomain',u.id) + domains.map(domainRow).join('')) +
+    group('Active grant addresses',ips.size,ips.size ? blank('Network policies and emergency pause still apply.') +
+      [...ips].map(([ip,sources])=>row(ip,sources.join(' / '),btn('Diagnose','checkAddress',ip))).join('') +
+      (live ? btn('Disconnect browser','disconnect',u.id) : '') : '') +
+    group('Outstanding links',invites.length,invites.map(i=>row(i.device || 'Invitation',
+      'Expires ' + when(i.until),btn('Cancel link','cancel',i.id,'danger'))).join(''));
+  if (!inline) return groups;
+  return '<details class="user-links"><summary>Linked access <small>' +
+    [u.apps.length+' apps',devices.length+' devices',keys.length+' keys',domains.length+' domains',
+      ips.size+' IPs',invites.length+' links'].join(' · ') + '</small></summary>' + groups + '</details>';
 }
 /** Edit account permissions and optional PIN changes without displaying stored verifiers. */
 function userForm(u = {}) {
@@ -867,10 +890,16 @@ function blockEditor(d, op, id) {
 let settingsPage = 'Appearance';
 /** Offer the scope catalog, all scopes or a manually entered ID. */
 function diagnosticForm(d) {
+  const domains = d.domains.map(x=>'<option value="' + esc(x.id) + '">' +
+    esc(x.name + ' · ' + x.host + ' (' + x.addresses.length + ' IPs)') + '</option>').join('');
   const options = (d.diagnosticApps || d.apps).map(a =>
     '<option value="' + esc(a.slug) + '">' + esc(a.name === a.slug ? a.slug : a.name + ' · ' + a.slug) + '</option>').join('');
   return section('Network diagnostics', blank('Any checks all configured applications and assigned API scopes. It does not grant access.') +
-    form('diagnose', grid(field('IP address', 'ip', '', 'text', 'required'),
+    form('diagnose', '<label>Check an IP or saved domain<select name="domainId">' +
+      '<option value="">Enter an IP address</option>' + domains + '</select></label>' +
+      (domains ? blank('Saved domains use all cached IPv4 and IPv6 addresses. This check does not refresh DNS.') :
+        blank('Add a domain under Access → Allow · Domain names to check it here.')) +
+      grid(field('IP address', 'ip', '', 'text', 'required'),
       '<label>Application<select name="app"><option value="*">Any</option>' + options +
       '<option value="?">Other application ID…</option></select></label>') +
       '<div hidden>' + field('Application ID', 'customApp', '', 'text', 'maxlength="48"') + '</div>', 'Run diagnostics'));
@@ -947,12 +976,44 @@ document.addEventListener('click', ({target}) => {
   picker.querySelector('input[type=search]').focus();
 });
 
+const diagnosticScope = 'These checks cover knocknock only. They do not test your router, firewall, reverse proxy or the application itself.';
+function domainReport(report, app) {
+  const rows = report.addresses.map(a=>{
+    const verdict = !a.total ? 'No apps configured' : !a.allowed ? 'BLOCK' : a.allowed===a.total ? 'ALLOW' : 'MIXED';
+    return row(a.ip, [countryLabel(a.country),verdict,a.allowed+' of '+a.total+' allowed'].join(' · '),
+      btn('Details','checkAddress',a.ip));
+  }).join('');
+  modal('Domain diagnostics',row(report.name, report.host + ' · ' + report.status + ' · ' + report.mode) +
+    blank('Last lookup · ' + (when(report.checked) || 'Never') + ' · ' + (app==='*'?'All apps':app)) +
+    blank('Results include all grants for each IP, even when this domain grants no access.') +
+    (rows || blank('No current addresses to check. Review the domain under Access and use Resolve now if enabled.')) +
+    blank(diagnosticScope));
+  dialog.querySelectorAll('[data-op="checkAddress"]').forEach(button=>{
+    button.onclick = async event=>{
+      event.stopPropagation();
+      button.disabled = true;
+      const ip = button.dataset.id;
+      try {
+        const result = await api('diagnose',{ip,app});
+        if (!button.isConnected || !dialog.open) return;
+        diagnosticResults(ip,result);
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.textContent = 'Back to addresses';
+        back.onclick = () => domainReport(report,app);
+        dialog.querySelector('.bar').after(back);
+        dialog.scrollTop = 0;
+      } catch(err) { problem(err); }
+      finally { button.disabled = false; }
+    };
+  });
+}
 /** Group decisions by outcome and show grant sources without implying identity. */
 function diagnosticResults(ip, result) {
   const apps = result.results || [result];
   const first = apps[0];
   if (!first) return modal('Application access', row(ip, countryLabel(result.country)) +
-    blank('No configured applications. Add one in Apps or enter an application ID.'));
+    blank('No configured applications. Add one in Apps or enter an application ID.') + blank(diagnosticScope));
 
   function checkLine(checked, title, detail, status, tone = '') {
     return '<div class="diag-check ' + tone + '">' +
@@ -1038,7 +1099,7 @@ function diagnosticResults(ip, result) {
     '<div class="diag-app">' + checks + '</div>' + access +
     '<div class="diag-app"><div class="diag-summary ' + (allowed === apps.length ? 'pass' : 'fail') +
     '"><strong>Result · ' + verdict + '</strong><div>' + esc(summary) + '</div></div></div>' +
-    blank('These checks cover knocknock only. They do not test UniFi, Traefik or the application itself.') + '</div>');
+    blank(diagnosticScope) + '</div>');
 }
 // #endregion
 
@@ -1105,7 +1166,7 @@ function panel(d) {
                     btn('Preview home', 'preview', u.id) +
                     (u.enabled ? invitationButtons(d, u) : '') +
                     btn('Delete', 'deleteUser', u.id, 'danger'),
-                ),
+                ) + linkedAccess(u,d,true),
               )
               .join(''),
         ) +
@@ -1388,6 +1449,12 @@ async function imageData(fd, k, previous = '') {
 // #region Delegated form and button events
 document.addEventListener('change', async (event) => {
   const control = event.target;
+  if (control.form?.dataset.action === 'diagnose' && control.name === 'domainId') {
+    const ip = control.form.elements.ip;
+    ip.disabled = !!control.value;
+    ip.closest('label').hidden = ip.disabled;
+    return;
+  }
   if (control.form?.querySelector('.credential') && ['uid','inherit','never'].includes(control.name)) syncCredential(control.form);
   if (control.form?.dataset.action === 'diagnose' && control.name === 'app') {
     const custom = control.form.elements.customApp;
@@ -1501,14 +1568,14 @@ document.addEventListener('submit', async (e) => {
       return;
     }
     if (action === 'diagnose') {
-      b.ip = b.ip.trim();
+      if (!b.domainId) b.ip = b.ip.trim();
       if (b.app === '?') b.app = b.customApp.trim();
     }
     const r = await api(action, b);
     if(action==='request'){
       f.reset();return modal('Request received',row(r.ref,'Share this reference with your administrator. It expires in 24 hours and grants no access.'));
     }
-    if (action === 'diagnose') return diagnosticResults(b.ip, r);
+    if (action === 'diagnose') return b.domainId ? domainReport(r,b.app) : diagnosticResults(b.ip, r);
     if (action === 'enroll') invite = null;
     if (action === 'setup') tab = 'Apps';
     if (action === 'mfaStart') {
@@ -1583,6 +1650,7 @@ document.addEventListener('click', async (e) => {
     if (op === 'refresh') return await refresh();
     if (op === 'editApp') return appForm(d.apps.find((a) => a.id === id));
     if (op === 'editUser') return userForm(d.users.find((u) => u.id === id));
+    if (op === 'checkAddress') return diagnosticResults(id,await api('diagnose',{ip:id,app:'*'}));
     if (op === 'newKey') return keyEditor();
     if (op === 'editKey') return keyEditor(d.keys.find(k=>k.name===id));
     if (op === 'linkedKey') return keyEditor({uid:id});
