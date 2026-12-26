@@ -6,6 +6,7 @@
 !package-lock.json
 !src/app.js
 !src/portal.js
+!src/audit.js
 !src/updates.js
 !tests/app.test.js
 !tests/updates.test.js

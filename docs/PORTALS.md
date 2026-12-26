@@ -28,6 +28,14 @@ Paste just the key value into the wizard. Set a unique administrator name and a 
 
 In Settings you can change the setup values, update credentials, enroll optional authenticator MFA, and customize the theme, logo, background, text and accent color. Use a QR-capable TOTP authenticator. Keep an offline recovery copy of your authenticator enrollment and private data. There is no password reset email. Changes to DNS, TLS, admin LAN ranges and Traefik routes remain deployment settings. If PORTAL_ORIGIN is set, it locks the user origin to that value. Otherwise changing the URL in Settings updates the accepted origin and future invitations. Changing a hostname requires new browser enrollment.
 
+### Administrator passkeys
+
+On the private HTTPS management site, open **Settings → Passkeys**. Give each passkey a unique name, enter your current password and any required authenticator code, then choose **Create administrator passkey**. Approve the device prompt. For subsequent sign-ins, enter a fresh authenticator code if MFA is enabled and choose **Sign in with a passkey**. Password sign-in remains available. The LAN checks and 30-minute session lifetime apply to both methods.
+
+Administrator passkeys belong to the management hostname and are separate from public browser recovery. Use a browser with WebAuthn JSON support. To retire a passkey, expand its name under **Settings → Passkeys** and confirm with your password and any required authenticator code. Adding or removing a passkey signs out other administrators' sessions and invalidates outstanding console recovery keys. Changing the password or completing console recovery removes all administrator passkeys. Remove old entries from the authenticator separately.
+
+Existing installations need no migration. The optional administrator records in `portal.json` contain public credentials, labels, counters and timestamps. Before rolling back, remove administrator passkeys while the controls are available. An older image may retain registrations it cannot manage.
+
 ## Accounts
 
 - Add the launcher application with the same scope as the Traefik ForwardAuth path, for example jellyfin. A tile is only a link. Protect the actual service with its own middleware and retain the application's normal authentication.
@@ -35,7 +43,7 @@ In Settings you can change the setup values, update credentials, enroll optional
 - Choose Invite. Copy the single-use link or open a mail draft. Send it privately to the intended recipient. A replacement invalidates the previous link. Links expire in 24 hours. Deliver any assigned PIN separately. No email codes, automatic sending or public registration. A support email enables an invitation request draft.
 - The browser opens the private fragment link and submits the PIN. The device cookie is Secure, HttpOnly and host-only. Each user has one active IP at a time. A new knock replaces the previous grant. The launcher appears for the active device. For PIN and one-tap accounts, **Renew for this network** stays visible during active access. Expand **Manage access** below the device expiry. **Stop for this network** ends your temporary grant and keeps the browser enrolled. Invitation-only accounts need another invitation. **Forget this browser** also removes the device. Changing a PIN or policy removes existing devices. Remember time can be inherited or customized for each account. Increasing the default does not extend already issued cookies.
 - API keys each have a separate renewable IP. Automation or another portal account can still authorize a shared IP after disconnect. Permanent rules apply globally. Public IP grants do not identify individual people on a shared network.
-- Portal data including PIN hashes, device token hashes, MFA secrets, branding and recent activity is stored in portal.json. The first portal startup copies config.json to config.pre-portal.json. The old config and grant files continue to work. Do not edit live data. Authentication rejections are logged to container output. The Audit page contains the latest 200 recorded actions.
+- Portal data including PIN hashes, device token hashes, MFA secrets and branding is stored in portal.json. The first portal startup copies config.json to config.pre-portal.json. The old config and grant files continue to work. Do not edit live data. Authentication rejections are logged to container output. Activity is stored separately in audit.sqlite.
 
 ### Recover a remembered browser with a passkey
 
@@ -65,7 +73,27 @@ Compare the Docker addresses with Traefik's HTTP Services list. The two portal s
 - Check a protected route from a non-allowlisted IP before enrollment (403), after enrollment (application response) and after disconnect (403). Ensure no other keys authorize that address. Verify PowerShell renewal and confirm a browser renewal does not displace that key.
 - Keep an independent recovery path to TrueNAS. If an upgrade fails, revert to the previous image, original labels and pre-upgrade volume snapshot. This project has not undergone a production security audit.
 
+## Reading the audit history
+
+**Audit** shows 50 events per page by default. **Overview → Recent activity** shows the newest six. New events can include the device label, sign-in method, administrator, previous address and expiry. A passkey recovery restores a browser, so look for the subsequent knock to see when it authorized a network. Earlier events retain only the fields originally recorded.
+
+In **Settings → Audit & retention**, choose a maximum of 100–50,000 events, 1–3,650 days and 10–200 rows per page. The defaults retain the newest 10,000 events for up to 90 days. The first limit reached applies. Lowering either limit can delete events immediately. Recording successful API renewals and failed sign-ins is enabled by default. Failed events include the action and IP without submitted usernames or credentials. The history excludes individual ForwardAuth checks, rate-limited retries and requests rejected at the proxy boundary.
+
+Search by account, device, passkey or IP. Select an event type, authentication outcome or inclusive dates in your browser's timezone and choose **Apply filters**. **Export CSV** and **Export JSON** download all matching records across pages. CSV timestamps use UTC and JSON timestamps use epoch milliseconds. Keep exports private. Clearing history requires typing CLEAR and confirming with your administrator password and any enabled authenticator code. The clear action remains visible.
+
+Before upgrading, stop the container and back up the entire data volume. Startup imports the old event array into `/data/audit.sqlite` once and applies retention. Keep this file with the volume. For rollback, an older image starts a separate history in the empty legacy array. It cannot read SQLite history. Preserve the database for the next upgrade or restore the full pre-upgrade snapshot to return to the earlier state.
+
+**Client IP** is the final address forwarded by the trusted Traefik peer. **Grant IP** is the address affected by the action. For example, an administrator revoking a remote grant has a different client IP from the grant IP. Device and passkey labels are names supplied during enrollment. They do not identify a physical device with certainty.
+
+If several LAN clients show the router address, compare **Overview → Proxy and management health** with the workstation IP and check Traefik's client address. Hairpin NAT with source translation can hide individual clients. Split DNS can route internal hostnames directly to the LAN address of Traefik while preserving the HTTPS hostname. Check that the same HTTPS port is reachable internally. Verify the portal and protected apps see the intended address after any routing change. Clients sharing an address can share a network grant. Avoid trusting extra forwarded headers to compensate.
+
 ## Operator controls
+
+Expand **Access → How access works** for the protected application decision order. Use **Settings → Network diagnostics** for the outcome of a specific IP and application.
+
+**Access → Active allows and limits** lists effective permanent IPs and networks and unexpired grants by source, address, application and expiry. A grant can be blocked by a deny rule or emergency pause. Choose **Refresh** to reload current grants. Permanent entries and addresses covered by permanent networks are read-only here, including environment overrides.
+
+**Revoke** affects only the selected source. A browser can knock again, an API key can renew, and a domain can restore an address at the next DNS refresh. Other addresses for that domain stay intact. For a lasting change, revoke the device or key, or edit the domain rule. Other sources may still grant access to the same IP. Existing connections can continue.
 
 In Users, Copy link retrieves a pending single-use invitation without changing its lifetime. Replace link invalidates the old one. Pre-upgrade links still work until redeemed or expired but cannot be copied. Keep /data/invitation.key private with your backups. It is used to reproduce new pending tokens. Replacing the key prevents copying outstanding links.
 
