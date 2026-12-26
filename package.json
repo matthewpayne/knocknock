@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@fluentui/svg-icons": "1.1.348",
+    "@simplewebauthn/server": "13.3.3",
     "otpauth": "9.6.0",
     "qrcode": "1.5.4"
   }

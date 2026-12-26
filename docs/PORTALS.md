@@ -37,6 +37,18 @@ In Settings you can change the setup values, update credentials, enroll optional
 - API keys each have a separate renewable IP. Automation or another portal account can still authorize a shared IP after disconnect. Permanent rules apply globally. Public IP grants do not identify individual people on a shared network.
 - Portal data including PIN hashes, device token hashes, MFA secrets, branding and recent activity is stored in portal.json. The first portal startup copies config.json to config.pre-portal.json. The old config and grant files continue to work. Do not edit live data. Authentication rejections are logged to container output. The Audit page contains the latest 200 recorded actions.
 
+### Recover a remembered browser with a passkey
+
+After accepting an invitation, choose **Create a passkey**, confirm your six-digit Knocknock PIN and approve the device prompt. Existing remembered browsers can do this too. Each browser slot can have one passkey. Use a stable HTTPS portal hostname and a browser with WebAuthn JSON support. If the option is missing, the invitation and PIN flow still works. **New invitation each time** accounts always need invitations.
+
+If the cookie expires or you clear site data, choose **Sign in with a passkey** and unlock your authenticator. This replaces the old cookie, restarts the configured remember period and ends any grant owned by that slot. A synced passkey moves the slot to the browser you just used. Knock with your usual PIN or one tap to authorize the current network. Normal grant duration, application permissions, device limits and network rules still apply. If all slots are occupied by other live browsers, ask the administrator to revoke an unused device.
+
+- **Manage passkey → Remove passkey** requires your PIN and keeps the current browser enrolled. **Forget this browser** also revokes its passkey. Clearing site data alone leaves the passkey available.
+- Administrators can open **Users → Linked access → Passkeys** to see creation and last sign-in dates, including keys for expired cookies. **Revoke passkey and device** retires both and ends that device's grant. Revoking the device, disabling the user, changing the return policy or resetting the PIN also removes associated passkeys. Send a fresh invitation if recovery is needed.
+- Removing a registration does not delete the copy in a password manager. Remove that entry separately. The server stores the credential ID, public key, counter and timestamps in the device record in `portal.json`. Private keys remain with the authenticator.
+
+No migration or new settings are required. Back up the data volume before upgrading. For rollback, revoke passkeys first and redeploy the previous image. Older images cannot manage passkeys and may retain their records until a later upgrade. Use invitations to enroll again.
+
 ## Check direct routing
 
 In TrueNAS Shell use these read-only commands.
