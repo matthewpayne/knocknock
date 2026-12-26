@@ -326,8 +326,9 @@ function supportsPasskeys() {
 }
 
 /** The server verifies the signed challenge before issuing a replacement browser cookie. */
-async function usePasskey(register, pin) {
-  const options = await api(register ? 'registerOptions' : 'signInOptions', { pin });
+async function usePasskey(action, fields) {
+  const register = action === 'registerPasskey' || action === 'adminRegisterPasskey';
+  const options = await api(action.replace('Passkey', 'Options'), register ? fields : {});
   const credential = register
     ? await navigator.credentials.create({
         publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
@@ -335,8 +336,9 @@ async function usePasskey(register, pin) {
     : await navigator.credentials.get({
         publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
       });
-  await api(register ? 'registerPasskey' : 'signInPasskey', {
+  await api(action, {
     challenge: options.challenge, credential: credential.toJSON(),
+    code: action === 'adminSignInPasskey' ? fields.code : undefined,
   });
   await refresh();
 }
@@ -516,13 +518,16 @@ function adminGate(s) {
     gate(
       s.brand || fallback,
       '<h1>Administrator sign-in</h1><p>Private network only</p>' +
+        (supportsPasskeys() && s.hasAdminPasskeys
+          ? form('adminSignInPasskey', code(), 'Sign in with a passkey')
+          : '') +
         form(
           'login',
           field('Administrator name', 'username', '', 'text', 'required') + password('Password') + code(),
           'Sign in',
         ) +
         '<details><summary>Recover administrator access</summary>' +
-        '<p>Generate a single-use key in the container shell. It expires in 10 minutes.</p>' +
+        '<p>Generate a single-use key in the container shell. It expires in 10 minutes. Resetting your password removes all administrator passkeys.</p>' +
         '<pre>node /app/app.js reset-admin</pre>' +
         '<p>Only if you lost your authenticator, add <code>--reset-mfa</code> to that command. This also removes MFA when you save the password.</p>' +
         form('recoverAdmin',
@@ -1145,6 +1150,174 @@ function diagnosticResults(ip, result) {
 // #endregion
 
 // #region Administration panels
+/** Mirror ForwardAuth for a protected app. The separate management listener stays LAN-only. */
+function accessGuide() {
+  const steps = [
+    ['Valid request from Traefik?', 'Check the proxy, client IP and protected application route.', 'No → Deny'],
+    ['Emergency pause on?', 'Pause stops every grant, including permanent networks.', 'Yes → Deny'],
+    ['Which allows match?', 'Check permanent IPs and CIDRs, then active DNS records for this app. Permanent and trusted DNS matches get priority.', 'Continue ↓'],
+    ['Does an enforced deny apply?', 'Check IP, network and country rules. Only an override can block a permanent or trusted match. Monitor rules never block.', 'Yes → Deny'],
+    ['Is there a grant for this IP and app?', 'Check permanent allows, standard or trusted DNS, active API keys and live browser grants. Monitor-only domains grant nothing.', 'No → Deny'],
+  ];
+  return '<details class="access-guide"><summary>How access works · Decision order</summary>' +
+    '<p>Traefik asks Knocknock about each protected request. Follow the arrows until a decision is reached.</p>' +
+    '<ol>' + steps.map(([title, detail, exit], index) =>
+      '<li><span aria-hidden="true">' + (index + 1) + '</span><div><strong>' + esc(title) +
+      '</strong><br><small>' + esc(detail) + '</small></div><b>' + esc(exit) + '</b></li>').join('') +
+    '<li><span aria-hidden="true">✓</span><div><strong>Allow through to the app</strong><br>' +
+    '<small>The application still applies its own sign-in rules.</small></div></li></ol>' +
+    '<p>Use Settings → Network diagnostics to check a specific IP or domain. ' +
+    'Administrator sign-in uses separate private network checks.</p></details>';
+}
+
+/** Keep overlapping grants distinct so an operator can remove one source at a time. */
+function allowRows(d) {
+  return d.activeIPs.map(ip => row(ip, 'Permanent allow · All applications', 'Read-only')).join('') +
+    (d.activeAllows.length
+      ? blank('Unexpired grants are shown even while paused or blocked. Other grants can still allow the same IP.') +
+        d.activeAllows.map(x => row(x.ip + ' · ' + x.kind + ' · ' + x.name,
+          x.apps.join(', ') + ' · Expires ' + when(x.until),
+          x.permanent ? 'Permanent network' : btn('Revoke', 'revokeAllow', x.ref, 'danger'))).join('')
+      : blank('No temporary grants.'));
+}
+
+/** Keep stored event codes stable and give older records readable titles too. */
+const auditTitles = {
+  auditSettings: 'Audit retention settings updated', auditCleared: 'Audit history cleared',
+  loginFailed: 'Administrator password sign-in failed',
+  adminSignInPasskeyFailed: 'Administrator passkey sign-in failed',
+  enrollFailed: 'Browser enrollment denied', knockFailed: 'Remembered browser authorization denied',
+  signInPasskeyFailed: 'Browser passkey sign-in failed', apiRenewFailed: 'API renewal denied',
+  setup: 'Administrator account created', login: 'Administrator signed in',
+  logout: 'Administrator signed out', credentials: 'Administrator credentials updated',
+  adminPasswordReset: 'Administrator password reset through recovery',
+  adminPasswordAndMfaReset: 'Administrator password and MFA reset through recovery',
+  adminRegisterOptions: 'Administrator started passkey enrollment',
+  adminRegisterPasskey: 'Administrator added a passkey',
+  adminSignInPasskey: 'Administrator signed in with a passkey',
+  removeAdminPasskey: 'Administrator removed a passkey',
+  mfaConfirm: 'Administrator enabled authenticator MFA',
+  enroll: 'Invitation accepted and network access granted',
+  knock: 'Remembered browser authorized a network',
+  apiRenew: 'API key authorized a network',
+  signInPasskey: 'Browser restored with a passkey · Knock still required',
+  registerPasskey: 'Browser passkey created', removePasskey: 'Browser passkey removed',
+  forget: 'Browser enrollment removed', disconnect: 'Browser network access stopped',
+  revokeAllow: 'Network grant revoked', device: 'Device revoked',
+  revokePasskey: 'Passkey and device revoked', pause: 'Protected access paused',
+  resume: 'Protected access resumed', access: 'Permanent allows or limits updated',
+  invite: 'Invitation issued', cancel: 'Invitation canceled', copyInvite: 'Invitation link retrieved',
+  approve: 'Access request approved', approveNew: 'Request approved and user created',
+  reject: 'Access request rejected', requestGate: 'Request form updated',
+  user: 'User settings saved', deleteUser: 'User deleted', app: 'Application saved',
+  deleteApp: 'Application deleted', key: 'API key issued', editKey: 'API key updated',
+  revoke: 'API key revoked', domain: 'Domain rule saved', removeDomain: 'Domain rule removed',
+  dnsSettings: 'DNS settings updated', block: 'Network rule saved', removeBlock: 'Network rule removed',
+  setOverride: 'Network override changed', setEnforcement: 'Rule enforcement changed',
+  countryPolicy: 'Country rules updated', geoConfig: 'Country database settings saved',
+  geoUpload: 'Country database uploaded', geoUpdate: 'Country database updated',
+  settings: 'Portal settings saved', saveIcons: 'Portal icons saved', defaultIcon: 'Default icon restored',
+};
+
+/** The requesting IP may differ from a revoked grant. Never infer device identity from an IP. */
+function auditRow(x) {
+  const title = Object.hasOwn(auditTitles, x.event) ? auditTitles[x.event] : x.event;
+  const details = [
+    when(x.at),
+    x.ip === 'system' ? 'System task' :
+      x.ip && (x.grantIp === x.ip ? 'Client and grant IP ' : 'Client IP ') + x.ip,
+    x.actor && 'Administrator ' + x.actor,
+    x.device && 'Device ' + x.device,
+    x.method,
+    x.passkey && 'Passkey ' + x.passkey,
+    x.grantIp && x.grantIp !== x.ip && 'Grant IP ' + x.grantIp,
+    x.previousIp && x.previousIp !== x.ip && 'Previous IP ' + x.previousIp,
+    x.until && (x.event === 'signInPasskey' ? 'Remembered until ' : 'Expires ') + when(x.until),
+  ];
+  return row(title + (x.who ? ' · ' + x.who : ''), details.filter(Boolean).join(' · '));
+}
+
+let auditFilters = {}, auditPage = 1;
+
+/** Interpret both selected days in the browser's timezone, including daylight saving transitions. */
+function auditParams(filters) {
+  const { start, end, ...query } = filters;
+  if (start) query.from = new Date(start + 'T00:00:00').getTime();
+  if (end) {
+    const date = new Date(end + 'T00:00:00');
+    query.to = date.setDate(date.getDate() + 1);
+  }
+  return query;
+}
+
+function auditControls(d) {
+  const a = d.auditSettings;
+  return section('Audit & retention',
+    blank('Events are removed when either limit is reached. Lower limits apply immediately.') +
+    form('auditSettings', grid(
+      number('Maximum events', 'limit', a.limit, 100, 50000),
+      number('Retention days', 'days', a.days, 1, 3650),
+      number('Events per page', 'pageSize', a.pageSize, 10, 200)) +
+      toggle('Record successful API renewals', 'renewals', a.renewals) +
+      toggle('Record failed sign-ins and renewals', 'failures', a.failures), 'Save audit settings')) +
+    section('Clear audit history', '<details><summary>Delete all retained events</summary>' +
+      blank('Export any records you need first. Only a record of this action will remain.') +
+      form('clearAudit', field('Type CLEAR to confirm', 'confirm', '', 'text',
+        'required pattern="CLEAR" autocomplete="off"') + password('Current password', 'current') +
+        (d.mfa ? code(true) : ''), 'Clear audit history') + '</details>');
+}
+
+function auditResults(result) {
+  const f = auditFilters;
+  const types = { '': 'All events' };
+  for (const key of new Set([...result.events, f.event])) {
+    if (key) types[esc(key)] = esc(Object.hasOwn(auditTitles, key) ? auditTitles[key] : key);
+  }
+  const nav = '<div class="actions">' +
+    (result.page > 1 ? btn('Previous', 'auditPage', result.page - 1) : '') +
+    '<strong>Page ' + result.page + ' of ' + result.pages + '</strong>' +
+    (result.page < result.pages ? btn('Next', 'auditPage', result.page + 1) : '') + '</div>';
+  return form('auditFilter',
+    field('Search by name, device, passkey or IP', 'search', f.search, 'search', 'maxlength="128"') +
+    grid(select('Event type', 'event', f.event, types),
+      select('Authentication', 'outcome', f.outcome, {
+        '': 'All activity', success: 'Successful', failed: 'Failed',
+      }),
+      field('From', 'start', f.start, 'date'), field('Through', 'end', f.end, 'date')) +
+    btn('Reset filters', 'auditReset'), 'Apply filters') +
+    row(result.count + ' matching · ' + result.total + ' retained',
+      result.oldest ? 'Oldest retained event · ' + when(result.oldest) : 'No stored events',
+      result.count ? btn('Export CSV', 'auditExport', 'csv') + btn('Export JSON', 'auditExport', 'json') : '') +
+    nav + (result.rows.map(auditRow).join('') || blank('No matching events.')) +
+    (result.rows.length > 10 ? nav : '');
+}
+
+/** Quote all columns and neutralize spreadsheet formulas in user-controlled labels. */
+function auditCsv(rows) {
+  const fields = ['at', 'event', 'outcome', 'who', 'actor', 'ip', 'device', 'method',
+    'passkey', 'grantIp', 'previousIp', 'until'];
+  const quote = value => {
+    const text = String(value ?? '');
+    return '"' + (/^\s*[=+@-]/.test(text) ? "'" : '') + text.replaceAll('"', '""') + '"';
+  };
+  return [fields.join(','), ...rows.map(x => fields.map(k =>
+    quote((k === 'at' || k === 'until') && x[k] ? new Date(x[k]).toISOString() : x[k])
+  ).join(','))].join('\r\n');
+}
+
+async function downloadAudit(format) {
+  const { rows } = await api('auditExport', auditParams(auditFilters));
+  const csv = format === 'csv';
+  const file = new Blob([csv ? auditCsv(rows) : JSON.stringify(rows, null, 2)], {
+    type: csv ? 'text/csv;charset=utf-8' : 'application/json',
+  });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = 'knocknock-audit-' + new Date().toISOString().slice(0, 10) + '.' + format;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
 /** Render the selected tab and keep the settings subpages mounted together. */
 function panel(d) {
   const user = (uid) => d.users.find((x) => x.id === uid)?.name || 'Unknown';
@@ -1154,7 +1327,7 @@ function panel(d) {
   const audit = (n) =>
     d.audit
       .slice(0, n)
-      .map((x) => row(x.event + (x.who ? ' · ' + x.who : ''), when(x.at) + ' · ' + x.ip))
+      .map(auditRow)
       .join('');
   switch (tab) {
     case 'Overview':
@@ -1266,6 +1439,7 @@ function panel(d) {
     case 'Access': {
       const p = d.countryPolicy || {};
       return (
+        accessGuide() +
         section(
           'Allow · Permanent IPs and networks',
           blank(
@@ -1286,7 +1460,7 @@ function panel(d) {
         ) +
         section(
           'Active allows and limits',
-          blank('Permanent addresses · ' + (d.activeIPs.join(', ') || 'None')) +
+          allowRows(d) +
             blank(
               'Hours · ' +
                 d.effective.authorization_hours +
@@ -1341,14 +1515,32 @@ function panel(d) {
           field('Challenge shown to visitors','prompt',d.requestGate.prompt||'What is our shared word?')+
           field('Answer (blank keeps current answer)','answer','','password','autocomplete="new-password"'),'Save form')),
         'Network diagnostics': diagnosticForm(d),
+        'Audit & retention': auditControls(d),
         'DNS': dnsSettings(d.dns),
         'Country database': section('Country database · GeoLite2',row(g.build?'Database installed '+when(g.build):'No database installed',
         (g.error?'Update failed · ':'')+'Last attempt '+when(g.last),btn('Update now','geoUpdate'))+
         form('geoConfig',grid(field('MaxMind account ID','account',g.account),field('License key (blank keeps saved key)','secret','','password','autocomplete="new-password"'))+
           toggle('Check for a new database daily','automatic',g.automatic),'Save credentials')+
         form('uploadGeo','<label>GeoLite2 Country CSV ZIP<input required type="file" name="database" accept=".zip"></label>','Install database')),
+        'Passkeys': section('Administrator passkeys',
+          '<p>Use a passkey instead of your administrator name and password. ' +
+          'Your private network restrictions and authenticator settings still apply.</p>' +
+          '<p>Adding or removing a passkey signs out other administrator sessions.</p>' +
+          (d.adminPasskeys.map(k => '<details><summary>' + esc(k.label) + '</summary>' +
+            '<p>Created ' + esc(when(k.created)) + ' · ' +
+            (k.last ? 'Last used ' + esc(when(k.last)) : 'Never used') + '</p>' +
+            form('removeAdminPasskey', password('Current password', 'current') +
+              (d.mfa ? code(true) : ''), 'Remove administrator passkey', k.ref) +
+            '</details>').join('') || blank('No administrator passkeys registered.'))) +
+          section('Add a passkey', supportsPasskeys()
+            ? form('adminRegisterPasskey',
+                field('Passkey name', 'label', '', 'text', 'required maxlength="50"') +
+                password('Current password', 'current') + (d.mfa ? code(true) : ''),
+                'Create administrator passkey')
+            : blank('Use a browser with passkey support to register a passkey.')),
         'Credentials': section(
           'Administrator credentials',
+          '<p>Changing your password removes all administrator passkeys.</p>' +
           form(
             'credentials',
             field('Username', 'username', d.username, 'text', 'required') +
@@ -1371,7 +1563,11 @@ function panel(d) {
           '<div data-setting="' + label + '"' + (label === settingsPage ? '' : ' hidden') + '>' + content + '</div>').join('');
     }
     case 'Audit':
-      return section('Activity · last 200 events', audit(200));
+      return section('Audit history',
+        '<details><summary>Why do several devices show the same IP?</summary>' +
+        blank('Client IP is the last address forwarded by the trusted Traefik proxy. A router using hairpin NAT or another proxy can make several devices appear at one address. Compare Overview → Proxy and management health with your device’s IP.') +
+        blank('Grant IP is the address affected by the action. Devices sharing that IP can share access. Device names are enrollment labels. Older events may have fewer details.') +
+        '</details>' + (d.history ? auditResults(d.history) : blank('Unable to load audit history.')));
   }
 }
 /** Offer copying only when the existing link is recoverable. */
@@ -1418,6 +1614,7 @@ function admin(d) {
     '</nav><h1>' +
     tab +
     '</h1>' +
+    (d.auditWarning ? blank('Audit storage reported an error. Check disk space and permissions.') : '') +
     panel(d) +
     '</main>';
   root.querySelectorAll('.palette').forEach(previewPalette);
@@ -1433,8 +1630,20 @@ async function refresh() {
   const b = current.data?.brand || current.brand || { ...fallback, pageTitle: current.pageTitle };
   style(b);
   if (current.admin) {
-    if (current.data) admin(current.data);
-    else adminGate(current);
+    if (current.data) {
+      if (tab === 'Audit') {
+        const state = current;
+        const result = await api('auditPage', { ...auditParams(auditFilters), page: auditPage });
+        if (current !== state || tab !== 'Audit') return;
+        state.data.history = result;
+        auditPage = result.page;
+      }
+      admin(current.data);
+    } else {
+      auditFilters = {};
+      auditPage = 1;
+      adminGate(current);
+    }
   } else portal(current);
 }
 // Refresh the public palette on return without replacing an in-progress PIN or request form.
@@ -1547,18 +1756,36 @@ document.addEventListener('submit', async (e) => {
       return await saveIcon(file);
     }
     const b = Object.fromEntries(fd);
-    if (action === 'registerPasskey' || action === 'signInPasskey') {
+    if (action === 'auditFilter') {
+      if (b.start && b.end && b.start > b.end) throw Error('Check the date range.');
+      auditFilters = b;
+      auditPage = 1;
+      return await refresh();
+    }
+    if (action === 'clearAudit' && !confirm('Permanently delete all audit events?')) return;
+    if (action === 'removeAdminPasskey' &&
+      !confirm('Remove this passkey and sign out other administrator sessions?')) return;
+    if (['registerPasskey', 'signInPasskey', 'adminRegisterPasskey', 'adminSignInPasskey'].includes(action)) {
       f.reset();
       try {
-        return await usePasskey(action === 'registerPasskey', b.pin);
+        return await usePasskey(action, b);
       } catch (err) {
         if (err.name === 'NotAllowedError')
-          throw Error('Passkey request canceled or unavailable. Try again or use an invitation.');
+          throw Error(current.admin
+            ? 'Passkey request canceled or unavailable. Try again or use your password.'
+            : 'Passkey request canceled or unavailable. Try again or use an invitation.');
         throw err;
       }
     }
     b.id = f.dataset.id;
     for (const input of f.querySelectorAll('input[type=number]')) b[input.name] = Number(input.value);
+    if (action === 'auditSettings') {
+      const old = current.data.auditSettings;
+      if ((b.limit < old.limit || b.days < old.days) &&
+        !confirm('Lowering retention can permanently delete older events. Apply these limits?')) return;
+      b.failures = fd.has('failures');
+      b.renewals = fd.has('renewals');
+    }
     for (const k of ['enabled', 'disable', 'newTab', 'resetPin']) b[k] = fd.has(k);
     b.apps = fd.getAll('apps');
     if (['domain','key','editKey'].includes(action)) b.inherit = fd.has('inherit');
@@ -1609,6 +1836,7 @@ document.addEventListener('submit', async (e) => {
       const result = await api(action, b);
       f.reset();
       f.closest('details').open = false;
+      await refresh();
       const login = root.querySelector('form[data-action="login"]');
       login.reset();
       login.elements.username.value = result.username;
@@ -1623,6 +1851,10 @@ document.addEventListener('submit', async (e) => {
       if (b.app === '?') b.app = b.customApp.trim();
     }
     const r = await api(action, b);
+    if (action === 'clearAudit') {
+      auditFilters = {};
+      auditPage = 1;
+    }
     if(action==='request'){
       f.reset();return modal('Request received',row(r.ref,'Share this reference with your administrator. It expires in 24 hours and grants no access.'));
     }
@@ -1680,6 +1912,12 @@ document.addEventListener('click', async (e) => {
       return location.reload();
     }
     if (op === 'close') return dialog.close();
+    if (op === 'auditExport') return await downloadAudit(id);
+    if (op === 'auditPage' || op === 'auditReset') {
+      if (op === 'auditReset') auditFilters = {};
+      auditPage = Number(id) || 1;
+      return await refresh();
+    }
     if (op === 'cancelInvite') {
       invite = null;
       return refresh();
@@ -1762,7 +2000,16 @@ document.addEventListener('click', async (e) => {
       );
       return;
     }
-    if (op === 'disconnect' && !current.admin) {
+    if (op === 'revokeAllow') {
+      const entry = d.activeAllows.find(x => x.ref === id);
+      const effect = {
+        Browser: 'The browser stays enrolled and can knock again.',
+        'API key': 'The API key stays valid and can renew access.',
+        DNS: 'The next DNS refresh can restore this address.',
+      };
+      if (!confirm('Revoke ' + entry.name + ' at ' + entry.ip + '? ' + effect[entry.kind] +
+        ' Other grants are unaffected.')) return;
+    } else if (op === 'disconnect' && !current.admin) {
       const next = current.account?.policy === 'invite'
         ? 'You will need a new invitation to regain access.'
         : 'This browser will stay enrolled so you can knock again.';

@@ -348,6 +348,63 @@ details {
 summary {
   cursor: pointer;
 }
+/* Protected application decision flow */
+.access-guide {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+  padding: 14px 18px;
+}
+.access-guide summary {
+  font-weight: 650;
+  color: var(--accent);
+}
+.access-guide p {
+  margin: 12px 0 0;
+}
+.access-guide ol {
+  padding: 0;
+  margin: 16px 0;
+}
+.access-guide li {
+  display: grid;
+  grid-template-columns: 2rem 1fr auto;
+  gap: 8px 14px;
+  align-items: center;
+  position: relative;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.access-guide li + li {
+  margin-top: 24px;
+}
+.access-guide li + li::before {
+  content: '↓';
+  position: absolute;
+  top: -24px;
+  left: 12px;
+  width: 2rem;
+  text-align: center;
+  color: var(--accent);
+}
+.access-guide li span {
+  text-align: center;
+  line-height: 2rem;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 50%;
+}
+.access-guide li b {
+  font-size: .85rem;
+}
+.access-guide li:last-child {
+  border: 1px solid var(--accent);
+}
+@media (max-width: 620px) {
+  .access-guide li { grid-template-columns: 2rem 1fr; }
+  .access-guide li b { grid-column: 2; }
+}
 /* Compact layouts */
 @media (max-width: 540px) {
   main {

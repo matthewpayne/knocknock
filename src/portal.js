@@ -14,7 +14,7 @@
  * @property {Device[]} devices
  * @property {Application[]} apps
  * @property {Invitation[]} invites
- * @property {AuditEntry[]} audit
+ * @property {AuditEntry[]} audit - Legacy import only. Empty after migration.
  * @property {AccessRequest[]} [requests]
  * @property {CountryPolicy} [countryPolicy]
  * @property {boolean} [paused]
@@ -23,7 +23,9 @@
  * @property {object} brand
  * @property {{light:ThemePalette, dark:ThemePalette}} [brand.palettes]
  */
-/** @typedef {{name:string, password:string, secret?:string, last?:number}} AdminAccount */
+/** @typedef {{name:string, password:string, secret?:string, last?:number,
+ *   credentialRevision?:string, passkeys?:AdminPasskey[]}} AdminAccount */
+/** @typedef {Passkey & {ref:string, label:string}} AdminPasskey */
 /** @typedef {{ip:string, device:string, until:number}} AccessGrant */
 /**
  * @typedef {Object} PortalUser
@@ -60,7 +62,8 @@
  * @typedef {{soft:string, paper:string, ink:string, mute:string, line:string,
  *   accent:string, button:string, chrome:string}} ThemePalette
  */
-/** @typedef {{at:number, event:string, ip:string, who:string}} AuditEntry */
+/** @typedef {{at:number, event:string, ip:string, who:string, actor?:string, device?:string,
+ *   method?:string, grantIp?:string, previousIp?:string, until?:number, passkey?:string}} AuditEntry */
 /** @typedef {{digest:string, expires:number, resetMfa:boolean}} RecoveryRecord */
 'use strict';
 
@@ -72,8 +75,10 @@ const network=require('./network'), geo=require('./geo');
 const domains=require('./domains');
 const pending=s=>(s.requests||[]).filter(r=>r.until>Date.now());
 const updates = require('./updates');
+const history = require('./audit');
 const webauthn = require('@simplewebauthn/server');
 const challenges = new Map();
+const adminChallenges = new Map();
 const OTP = require('otpauth'),
   QR = require('qrcode');
 const { dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
@@ -347,13 +352,18 @@ function init() {
       audit: [],
     });
   }
-  if (!store().admin && !fs.existsSync(path.join(dir, 'setup.json'))) write('setup', { key: token() });
+  const snapshot = store();
+  history.init(dir, snapshot.audit || []);
+  if (snapshot.audit?.length) {
+    snapshot.audit = []; // Keep the empty legacy field for rollback compatibility.
+    write('portal', snapshot);
+  }
+  if (!snapshot.admin && !fs.existsSync(path.join(dir, 'setup.json'))) write('setup', { key: token() });
 }
-/** Prepend an audit entry and persist the snapshot with the latest 200 entries. */
-function log(s, event, ip, who = '') {
-  s.audit.unshift({ at: Date.now(), event, ip, who });
-  s.audit.length = Math.min(200, s.audit.length);
+/** Commit the portal operation first. History is stored separately from authorization state. */
+function log(s, event, ip, who = '', details = {}) {
   write('portal', s);
+  history.record(event, ip, who, details);
 }
 // #endregion
 
@@ -422,9 +432,67 @@ function publicInfo(s, key, ip) {
       : null,
   };
 }
+/**
+ * List unexpired sources separately, even when several authorize the same address.
+ * SECURITY: Rebuild this list on revoke to reject stale selections and permanent CIDR matches.
+ */
+function activeAllows(s, config, grants, permanent) {
+  const now = Date.now(), entries = [];
+  function add(kind, source, name, ip, apps, until, revision) {
+    const ref = hash(JSON.stringify([kind, source, ip, until, revision]));
+    entries.push({ ref, kind, source, name, ip, apps, until, permanent: permanent.matches(ip) });
+  }
+  for (const u of s.users) {
+    if (!u.enabled || !u.apps.length || !(u.grant?.until > now)) continue;
+    const d = s.devices.find(x => x.id === u.grant.device && live(s, x, u));
+    if (d) add('Browser', u.id, u.name + ' · ' + d.name, u.grant.ip, u.apps,
+      Math.min(u.grant.until, d.until, d.created + lifetime(s, u)), [d.id, u.grant.until]);
+  }
+  for (const k of config.users) {
+    const apps = domains.scopes(s, k);
+    if (!apps.length) continue;
+    const g = grants.find(x => x.digest === k.digest && x.revision === k.revision &&
+      Number.isSafeInteger(x.until) && x.until > now && x.until <= now + 720 * 3600000);
+    if (g) add('API key', k.name, k.name, g.ip, apps, g.until, [k.digest, k.revision]);
+  }
+  for (const d of s.domains || []) {
+    if (d.mode === 'monitor' || !domains.active(s, d, now)) continue;
+    for (const record of Object.values(d.records)) {
+      if (!(record.validUntil > now)) continue;
+      for (const ip of record.ips)
+        add('DNS', d.id, d.host, ip, domains.scopes(s, d),
+          Math.min(record.validUntil, d.expires || Infinity), [d.revision, record.validUntil]);
+    }
+  }
+  return entries;
+}
+
+/** Retire only the selected grant. Keep the device, API key or domain available for renewal. */
+function revokeAllow(s, ref) {
+  const config = read('config');
+  const permanent = permanentRules(effective().permanent_ips);
+  const entry = activeAllows(s, config, read('authorizations'), permanent).find(x => x.ref === ref);
+  check(entry, 'Grant changed or expired. Refresh and try again.', 409);
+  check(!entry.permanent, 'This address is permanently allowed.', 403);
+  if (entry.kind === 'Browser') {
+    delete s.users.find(u => u.id === entry.source).grant;
+  } else if (entry.kind === 'API key') {
+    // ForwardAuth checks the current revision against its in-memory grant on every request.
+    config.users.find(k => k.name === entry.source).revision = id();
+    write('config', validate(config));
+  } else {
+    const d = s.domains.find(x => x.id === entry.source);
+    for (const record of Object.values(d.records))
+      record.ips = record.ips.filter(ip => ip !== entry.ip);
+    d.revision = id(); // Discard any lookup already in flight.
+  }
+  return entry;
+}
+
 /** Build the signed-in view without PIN verifiers, bearer digests or MFA secrets. */
 function adminInfo(s, management) {
   const c = read('config'),
+    grants = read('authorizations'),
     current = effective();
   return {
     brand: s.brand,
@@ -436,6 +504,8 @@ function adminInfo(s, management) {
     management,
     username: s.admin.name,
     mfa: !!s.admin.secret,
+    adminPasskeys: (s.admin.passkeys || []).map(({ ref, label, created, last }) =>
+      ({ ref, label, created, last })),
     users: s.users.map(({ pin, ...u }) => ({ ...u, hasPin: !!pin })),
     apps: s.apps,
     devices: s.devices.filter((d) => s.users.some((u) => live(s, d, u)))
@@ -444,18 +514,19 @@ function adminInfo(s, management) {
       id, uid, name, created: passkey.created, last: passkey.last,
     })),
     invites: s.invites.filter((x) => x.until > Date.now()).map(({ digest, ...x }) => x),
-    audit: s.audit,
+    ...history.summary(),
     blocks:network.list(), geo:geo.status(), countryPolicy:s.countryPolicy,
     requests:pending(s), requestGate:{enabled:s.requestGate?.enabled,prompt:s.requestGate?.prompt},
     settings: c.settings,
     ips: c.permanent_ips,
     effective: current.settings,
     activeIPs: current.permanent_ips,
+    activeAllows: activeAllows(s, c, grants, permanentRules(current.permanent_ips)),
     diagnosticApps: network.applications(s, current),
     ...domains.info(s),
     keys: c.users.map((k) => {
       const effective = domains.scopes(s,k);
-      const g = read('authorizations').find((x) => x.digest === k.digest && x.revision===k.revision &&
+      const g = grants.find((x) => x.digest === k.digest && x.revision===k.revision &&
         effective.length && x.until > Date.now());
       return { name:k.name, apps:k.apps, uid:k.uid, inherit:k.inherit, effective,
         owner:domains.owner(s,k), ip:g?.ip, until:g?.until };
@@ -642,6 +713,7 @@ function recoverAdmin(s, b, ip) {
     'Invalid or expired recovery key', 403);
   check(b.password === b.confirmPassword, 'Passwords must match');
   s.admin.password = password(b.password);
+  delete s.admin.passkeys;
   s.admin.credentialRevision = token();
   if (record.resetMfa) {
     delete s.admin.secret;
@@ -661,7 +733,7 @@ function recoverAdmin(s, b, ip) {
 // #region Management actions
 /**
  * Validate and update the in-memory account. The caller commits the entire
- * operation with its audit entry, including any request and invitation changes.
+ * operation, including any request and invitation changes, before recording the event.
  */
 function saveUser(s, b, user) {
   check(!b.id || user, 'Unknown account');
@@ -699,7 +771,7 @@ function saveUser(s, b, user) {
 /**
  * Dispatch management operations after listener and origin checks.
  * Only setup, sign-in and recovery may proceed without an existing session.
- * Mutations reaching the final audit call are saved with that entry.
+ * Mutations reaching the final log call are saved before the event is recorded.
  */
 function adminAction(s, b, ip, session, key, res) {
   if (b.action === 'recoverAdmin') return recoverAdmin(s, b, ip);
@@ -722,7 +794,9 @@ function adminAction(s, b, ip, session, key, res) {
       );
       factor(s.admin, b.code);
     }
-    log(s, action, ip);
+    log(s, action, ip, s.admin.name, {
+      method: action === 'setup' ? 'Setup key' : s.admin.secret ? 'Password + authenticator' : 'Password',
+    });
     if (action === 'setup') fs.rmSync(path.join(dir, 'setup.json'), { force: true });
     authenticate(res);
     attempts.delete('admin:' + ip);
@@ -732,9 +806,11 @@ function adminAction(s, b, ip, session, key, res) {
   if (action === 'logout') {
     sessions.delete(key);
     setCookie(res, true, '', 0);
+    log(s, action, ip, s.admin.name);
     return {};
   }
   const user = s.users.find((x) => x.id === b.id);
+  const audit = { actor: s.admin.name };
   let result = {},
     subject = user?.name || '';
   switch (action) {
@@ -862,7 +938,10 @@ function adminAction(s, b, ip, session, key, res) {
       if (name !== s.admin.name || b.password || (b.disable === true && s.admin.secret))
         s.admin.credentialRevision = token();
       s.admin.name = name;
-      if (b.password) s.admin.password = password(b.password);
+      if (b.password) {
+        s.admin.password = password(b.password);
+        delete s.admin.passkeys;
+      }
       if (b.disable === true) {
         delete s.admin.secret;
         delete s.admin.last;
@@ -919,6 +998,7 @@ function adminAction(s, b, ip, session, key, res) {
         'Unassign this application first',
       );
       s.apps = s.apps.filter((a) => a.id !== b.id);
+      subject = app.slug;
       break;
     }
     case 'user':
@@ -932,13 +1012,18 @@ function adminAction(s, b, ip, session, key, res) {
       break;
     case 'disconnect':
       check(user);
+      audit.grantIp = user.grant?.ip;
+      audit.device = s.devices.find(d => d.id === user.grant?.device)?.name;
       delete user.grant;
       break;
     case 'revokePasskey':
     case 'device': {
       const d = s.devices.find((x) => x.id === b.id);
       check(d && (action === 'device' || d.passkey));
-      subject = d.name;
+      const owner = s.users.find(u => u.id === d.uid);
+      subject = owner?.name || '';
+      audit.device = d.name;
+      if (owner?.grant?.device === d.id) audit.grantIp = owner.grant.ip;
       removeDevice(s, d);
       break;
     }
@@ -961,6 +1046,7 @@ function adminAction(s, b, ip, session, key, res) {
       }
       check(account?.enabled, 'Enable this account first');
       const i = { uid: account.id, id: id(), until: now + day, recoverable: true, device };
+      audit.until = i.until;
       const t = invitationToken(i);
       s.invites = s.invites.filter(x => x.uid !== account.id && x.until > now);
       s.invites.push({ ...i, digest: hash(t) });
@@ -1012,6 +1098,12 @@ function adminAction(s, b, ip, session, key, res) {
       subject = name;
       break;
     }
+    case 'revokeAllow': {
+      const entry = revokeAllow(s, b.id);
+      subject = entry.kind + ' · ' + entry.name;
+      audit.grantIp = entry.ip;
+      break;
+    }
     case 'revoke': {
       const c = read('config');
       c.users = c.users.filter((k) => k.name !== b.name);
@@ -1037,8 +1129,108 @@ function adminAction(s, b, ip, session, key, res) {
     default:
       check(false, 'Unknown action');
   }
-  log(s, action, ip, subject);
+  log(s, action, ip, subject, audit);
   return result;
+}
+// #endregion
+
+// #region Administrator passkeys
+/** Require the same fresh proof as an administrator password change. */
+function confirmAdmin(s, b, ip, key) {
+  check(sessions.get(key)?.end > Date.now(), 'Sign in again', 401);
+  throttle('sensitive:' + ip);
+  check(same(b.current, s.admin.password), 'Check current password', 403);
+  factor(s.admin, b.code);
+}
+
+/** Invalidate pending credential changes and retire sessions after changing sign-in methods. */
+function saveAdminPasskeys(s, event, ip, res, passkey) {
+  s.admin.credentialRevision = token();
+  log(s, event, ip, s.admin.name, { passkey });
+  sessions.clear();
+  authenticate(res);
+  return {};
+}
+
+/**
+ * SECURITY: Only the management listener can reach this flow. A verified assertion replaces
+ * the password at sign-in. The existing authenticator factor and session lifetime still apply.
+ */
+async function adminPasskeyAction(s, b, ip, key, res, host) {
+  check(s.admin, 'Complete setup first', 403);
+  const register = b.action === 'adminRegisterOptions' || b.action === 'adminRegisterPasskey';
+  if (register || b.action === 'removeAdminPasskey')
+    check(sessions.get(key)?.end > Date.now(), 'Sign in again', 401);
+  const keys = s.admin.passkeys || [];
+  if (b.action === 'removeAdminPasskey') {
+    confirmAdmin(s, b, ip, key);
+    const removed = keys.find(k => k.ref === b.id);
+    check(removed, 'Unknown passkey');
+    s.admin.passkeys = keys.filter(k => k.ref !== b.id);
+    return saveAdminPasskeys(s, b.action, ip, res, removed.label);
+  }
+
+  if (b.action.endsWith('Options')) {
+    throttle('admin-passkey:' + ip, 20, minute);
+    let label;
+    if (register) {
+      label = text(b.label, 50);
+      check(label && !keys.some(k => k.label === label), 'Choose a unique passkey name');
+      confirmAdmin(s, b, ip, key);
+      // Persist the accepted MFA step before opening the browser's authenticator prompt.
+      log(s, b.action, ip, s.admin.name, { passkey: label });
+    }
+    const rpID = new URL(host).hostname;
+    const ref = id();
+    const options = register
+      ? await webauthn.generateRegistrationOptions({
+          rpID, rpName: 'Knocknock Administration', userID: Buffer.from(ref, 'hex'),
+          userName: s.admin.name, attestationType: 'none',
+          authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+          excludeCredentials: keys.map(k => ({ id: k.id })),
+        })
+      : await webauthn.generateAuthenticationOptions({ rpID, userVerification: 'required' });
+    return rememberChallenge(adminChallenges, options, {
+      register, key, ip, host, ref, label, revision: s.admin.credentialRevision,
+    });
+  }
+
+  const pending = takeChallenge(adminChallenges, b, ip, key, host, register);
+  const source = keys.find(k => k.id === b.credential?.id);
+  if (!register) {
+    throttle('admin:' + ip);
+    throttle('admin-total', 30);
+    check(source && b.credential.response?.userHandle === Buffer.from(source.ref, 'hex').toString('base64url'),
+      'Invalid administrator passkey', 403);
+  }
+  const result = await verifyPasskey(b, host, register, source);
+  // Re-read after the await so recovery, logout, revocation and MFA changes take effect.
+  s = store();
+  check(result.verified && pending.until > Date.now() && s.admin &&
+    pending.revision === s.admin.credentialRevision && host === origin(process.env.ADMIN_ORIGIN),
+    'Sign-in settings changed. Try again.', 403);
+  const current = s.admin.passkeys || [];
+  if (register) {
+    check(sessions.get(key)?.end > Date.now(), 'Sign in again', 401);
+    const { id, publicKey, counter } = result.registrationInfo.credential;
+    check(!current.some(k => k.id === id), 'Passkey already registered', 403);
+    s.admin.passkeys = current.concat({
+      ref: pending.ref, label: pending.label, id, counter, created: Date.now(),
+      publicKey: Buffer.from(publicKey).toString('base64url'),
+    });
+    return saveAdminPasskeys(s, b.action, ip, res, pending.label);
+  }
+  const credential = current.find(k => k.id === source.id && k.ref === source.ref);
+  check(credential && credential.counter === source.counter, 'Passkey changed', 403);
+  factor(s.admin, b.code);
+  credential.counter = result.authenticationInfo.newCounter;
+  credential.last = Date.now();
+  log(s, b.action, ip, s.admin.name, {
+    passkey: credential.label, method: s.admin.secret ? 'Passkey + authenticator' : 'Passkey',
+  });
+  authenticate(res);
+  attempts.delete('admin:' + ip);
+  return {};
 }
 // #endregion
 
@@ -1069,7 +1261,7 @@ async function passkeyAction(s, b, ip, key, res, host) {
       if (!register) {
         check(d.passkey);
         delete d.passkey;
-        log(s, b.action, ip, u.name);
+        log(s, b.action, ip, u.name, { device: d.name, method: 'Remembered browser + PIN' });
         return {};
       }
       check(!d.passkey, 'Already registered', 403);
@@ -1084,27 +1276,54 @@ async function passkeyAction(s, b, ip, key, res, host) {
     } else {
       options = await webauthn.generateAuthenticationOptions({ rpID, userVerification: 'required' });
     }
-    const now = Date.now();
-    for (const [id, entry] of challenges) if (entry.until <= now) challenges.delete(id);
-    check(challenges.size < 2048, 'Try later', 429);
-    challenges.set(options.challenge, { register, device, key, ip, host, until: now + 2 * minute });
-    return options;
+    return rememberChallenge(challenges, options, { register, device, key, ip, host });
   }
 
   return finishPasskey(s, b, ip, key, res, host, register);
 }
 
-/** Consume a challenge once, then commit verified credentials against fresh portal state. */
-async function finishPasskey(s, b, ip, key, res, host, register) {
-  const pending = challenges.get(b.challenge);
+/** Bound each listener's outstanding requests independently. */
+function rememberChallenge(pool, options, context) {
+  const now = Date.now();
+  for (const [id, entry] of pool) if (entry.until <= now) pool.delete(id);
+  check(pool.size < 2048, 'Try later', 429);
+  pool.set(options.challenge, { ...context, until: now + 2 * minute });
+  return options;
+}
+
+/** Consume before asynchronous verification so concurrent replies cannot reuse a challenge. */
+function takeChallenge(pool, b, ip, key, host, register) {
+  const pending = pool.get(b.challenge);
   check(pending && pending.until > Date.now() && pending.register === register &&
     pending.host === host && pending.key === key && pending.ip === ip, 'Invalid challenge', 403);
-  challenges.delete(b.challenge);
-  const response = b.credential;
+  pool.delete(b.challenge);
+  return pending;
+}
+
+/** Verify against the listener's exact HTTPS origin and server-selected credential. */
+async function verifyPasskey(b, host, register, passkey) {
   const expected = {
-    response, expectedChallenge: b.challenge, expectedOrigin: host, expectedRPID: new URL(host).hostname,
+    response: b.credential, expectedChallenge: b.challenge, expectedOrigin: host,
+    expectedRPID: new URL(host).hostname,
     requireUserVerification: true,
   };
+  try {
+    if (register) return await webauthn.verifyRegistrationResponse(expected);
+    return await webauthn.verifyAuthenticationResponse({
+      ...expected, credential: {
+        id: passkey.id, counter: passkey.counter,
+        publicKey: Buffer.from(passkey.publicKey, 'base64url'),
+      },
+    });
+  } catch {
+    check(false, 'Invalid credential', 403);
+  }
+}
+
+/** Consume a challenge once, then commit verified credentials against fresh portal state. */
+async function finishPasskey(s, b, ip, key, res, host, register) {
+  const pending = takeChallenge(challenges, b, ip, key, host, register);
+  const response = b.credential;
   const source = register ? enrolledBrowser(s, key).d :
     s.devices.find(x => x.passkey && x.passkey.id === response?.id);
   check(source, 'Invalid credential', 403);
@@ -1114,18 +1333,7 @@ async function finishPasskey(s, b, ip, key, res, host, register) {
     const handle = Buffer.from(source.id, 'hex').toString('base64url');
     check(response.response?.userHandle === handle, 'Invalid credential', 403);
   }
-  let result;
-  try {
-    result = register ? await webauthn.verifyRegistrationResponse(expected) :
-      await webauthn.verifyAuthenticationResponse({
-        ...expected, credential: {
-          id: source.passkey.id, counter: source.passkey.counter,
-          publicKey: Buffer.from(source.passkey.publicKey, 'base64url'),
-        },
-      });
-  } catch {
-    check(false, 'Invalid credential', 403);
-  }
+  const result = await verifyPasskey(b, host, register, source.passkey);
   // SECURITY: Verification yields. Re-read policy and reject concurrent removal or rotation.
   s = store();
   const d = s.devices.find(x => x.id === source.id);
@@ -1139,7 +1347,7 @@ async function finishPasskey(s, b, ip, key, res, host, register) {
     check(live(s, d, u) && !d.passkey && !s.devices.some(x => x.passkey?.id === id),
       'Invalid registration', 403);
     d.passkey = { id, publicKey: Buffer.from(publicKey).toString('base64url'), counter, created: now };
-    log(s, b.action, ip, u.name);
+    log(s, b.action, ip, u.name, { device: d.name, method: 'Remembered browser + PIN' });
     return {};
   }
   check(d.passkey?.id === source.passkey.id && d.passkey.counter === source.passkey.counter,
@@ -1148,11 +1356,12 @@ async function finishPasskey(s, b, ip, key, res, host, register) {
     'Device limit reached', 403);
   // Replace this slot, invalidating the old cookie and its grant. Only knock grants access.
   const value = token();
+  const previousIp = d.ip;
   if (u.grant?.device === d.id) delete u.grant;
   Object.assign(d, { digest: hash(value), created: now, until: now + lifetime(s, u), last: now, ip });
   d.passkey.counter = result.authenticationInfo.newCounter;
   d.passkey.last = now;
-  log(s, b.action, ip, u.name);
+  log(s, b.action, ip, u.name, { device: d.name, method: 'Passkey', previousIp, until: d.until });
   setCookie(res, false, value, Math.ceil((d.until - now) / 1000));
   return {};
 }
@@ -1188,15 +1397,16 @@ function publicAction(s, b, ip, key, res) {
   if (b.action === 'forget') {
     if (d) {
       removeDevice(s, d);
-      log(s, 'forget', ip, u?.name);
+      log(s, 'forget', ip, u?.name, { device: d.name });
     }
     setCookie(res, false, '', 0);
     return {};
   }
   if (b.action === 'disconnect') {
     check(u && u.grant?.device === d.id, 'No active grant');
+    const grantIp = u.grant.ip;
     delete u.grant;
-    log(s, 'disconnect', ip, u.name);
+    log(s, 'disconnect', ip, u.name, { device: d.name, grantIp });
     return {};
   }
   check(!s.paused, 'Access temporarily paused by the administrator.', 403);
@@ -1238,6 +1448,7 @@ function publicAction(s, b, ip, key, res) {
     }
   }
   attempts.delete('pin:' + u.id);
+  const previousIp = u.grant?.until > now ? u.grant.ip : undefined;
   d.last = now;
   d.ip = ip;
   // A grant cannot outlive either the device or its current lifetime limit.
@@ -1250,13 +1461,44 @@ function publicAction(s, b, ip, key, res) {
       d.created + lifetime(s, u),
     ),
   };
-  log(s, b.action, ip, u.name);
+  log(s, b.action, ip, u.name, {
+    device: d.name, grantIp: ip, previousIp, until: u.grant.until,
+    method: t ? 'New browser · Invitation + PIN' :
+      u.policy === 'pin' ? 'Remembered browser + PIN' : 'Remembered browser · One tap',
+  });
   if (t) setCookie(res, false, t, Math.ceil((d.until - now) / 1000));
   return {};
 }
 // #endregion
 
 // #region HTTP dispatch
+/** Only authenticated administrators can query or change retention. Date bounds are epoch ms. */
+function auditAction(s, b, ip, key) {
+  if (b.action === 'clearAudit') {
+    check(b.confirm === 'CLEAR', 'Type CLEAR to confirm');
+    confirmAdmin(s, b, ip, key);
+    write('portal', s);
+    history.clear(ip, s.admin.name);
+    return {};
+  }
+  if (b.action === 'auditSettings') {
+    check(typeof b.failures === 'boolean' && typeof b.renewals === 'boolean');
+    history.configure({
+      limit: num(b.limit, 100, 50000), days: num(b.days, 1, 3650),
+      pageSize: num(b.pageSize, 10, 200), failures: b.failures, renewals: b.renewals,
+    }, ip, s.admin.name);
+    return {};
+  }
+  const bound = value => value == null ? null : num(value, 0, 8640000000000000);
+  const from = bound(b.from), to = bound(b.to);
+  check(from === null || to === null || from < to, 'Check the date range');
+  check(['', 'success', 'failed'].includes(b.outcome ?? ''));
+  return history.query({
+    search: text(b.search ?? '', 128), event: text(b.event ?? '', 80),
+    outcome: b.outcome || '', from, to, page: num(b.page ?? 1, 1, 50000),
+  }, b.action === 'auditExport');
+}
+
 /** Serialize an already filtered response as JSON. */
 function reply(res, value) {
   res.setHeader('Content-Type', 'application/json');
@@ -1272,6 +1514,7 @@ function reply(res, value) {
  * @returns {Promise<void>} Resolves after dispatch or an error response.
  */
 async function handle(req, res, admin, ip, proxy) {
+  let signIn;
   try {
     res.setHeader('Cache-Control', 'no-store');
     securityHeaders(res);
@@ -1350,6 +1593,13 @@ async function handle(req, res, admin, ip, proxy) {
     const session = sessions.get(key);
     const auth = session?.end > Date.now() ? session : null;
     const s = store();
+    // Record only the operation and trusted IP on denial. Submitted names can contain secrets.
+    if ((admin ? ['login', 'adminSignInPasskey'] : ['enroll', 'knock', 'signInPasskey']).includes(b.action))
+      signIn = b.action;
+    if (admin && ['auditPage', 'auditExport', 'auditSettings', 'clearAudit'].includes(b.action)) {
+      check(auth, 'Sign in again', 401);
+      return reply(res, auditAction(s, b, ip, key));
+    }
     if (b.action === 'state') {
       if (!admin) {
         const info = publicInfo(s, key, ip);
@@ -1363,6 +1613,7 @@ async function handle(req, res, admin, ip, proxy) {
       return reply(res, {
         admin: true,
         setup: !s.admin,
+        hasAdminPasskeys: !!s.admin?.passkeys?.length,
         pageTitle: s.brand.pageTitle,
         brand: auth ? undefined : {
           title: s.brand.title, pageTitle: s.brand.pageTitle, theme: s.brand.theme,
@@ -1372,6 +1623,9 @@ async function handle(req, res, admin, ip, proxy) {
         data: auth ? adminInfo(s, managementHealth(req, ip, proxy)) : null,
       });
     }
+    if (admin && ['adminRegisterOptions', 'adminSignInOptions', 'adminRegisterPasskey',
+      'adminSignInPasskey', 'removeAdminPasskey'].includes(b.action))
+      return reply(res, await adminPasskeyAction(s, b, ip, key, res, host));
     if (!admin && ['registerOptions', 'signInOptions', 'registerPasskey', 'signInPasskey',
       'removePasskey'].includes(b.action))
       return reply(res, await passkeyAction(s, b, ip, key, res, host));
@@ -1405,6 +1659,7 @@ async function handle(req, res, admin, ip, proxy) {
     if (result.qr) result.qr = await QR.toDataURL(result.qr);
     return reply(res, result);
   } catch (e) {
+    if (signIn && [400, 401, 403].includes(e.status)) history.record(signIn + 'Failed', ip);
     if (!e.status) console.error('Portal request failed', e.code || 'internal error');
     if (e.status === 401 || e.status === 403) {
       // Do not put user supplied data, secrets or request URLs in the container log.

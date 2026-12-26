@@ -21,7 +21,9 @@ const core = require('../src/app'),
 const lan = '192.168.7.15',
   ip = '198.51.100.2',
   mobile = '203.0.113.18';
-const route = core.engine(Date.now, portal.allowed, portal.store);
+const history = require('../src/audit');
+const latest = () => history.summary().audit[0];
+const route = core.engine(Date.now, portal.allowed, portal.store, history.record);
 const bearer = crypto.randomBytes(32).toString('hex');
 core.write('config', {
   ...core.read('config'),
@@ -169,6 +171,9 @@ async function passkeyTests() {
   const good = await attempt();
   await roam('signInPasskey', good);
   const recovered = portal.store();
+  assert.equal(latest().method, 'Passkey');
+  assert.equal(latest().previousIp, ip);
+  assert.equal(latest().ip, mobile);
   assert.equal(recovered.devices.filter(d => d.uid === original.uid).length, 1);
   recovered.daysMax = saved.daysMax;
   core.write('portal', recovered);
@@ -224,6 +229,63 @@ async function managementTests() {
     await admin('state', {}, 403);
   } finally { process.env.ADMIN_CIDRS = original; }
 }
+/** Migrate once, retain across restarts and keep searches and exports management-only. */
+async function auditTests(password) {
+  const local = endpoint('admin', '192.168.7.35', 'audit');
+  const policy = (await admin('state')).data.auditSettings;
+  assert.deepEqual(policy, { limit: 10000, days: 90, pageSize: 50, failures: true, renewals: true });
+  await local('auditPage', {}, 401);
+  await local('auditExport', {}, 401);
+  await local('clearAudit', { confirm: 'CLEAR', current: password }, 401);
+  await user('auditExport', {}, 403);
+  const at = Date.now() - 2000;
+  const old = portal.store();
+  old.audit = [{ at, event: 'knock', ip, who: 'Legacy' },
+    { at: at - 91 * 86400000, event: 'login', ip, who: 'Expired' }];
+  for (let n = 0; n < 2; n++) {
+    core.write('portal', old);
+    history.close();
+    portal.init();
+    assert.deepEqual(portal.store().audit, []);
+    assert.equal((await admin('auditPage', { search: 'legacy' })).count, 1);
+    assert.equal((await admin('auditPage', { search: 'Expired' })).count, 0);
+  }
+  await admin('auditSettings', { ...policy, days: 0 }, 400);
+  await admin('auditPage', { from: at + 1, to: at }, 400);
+  await admin('auditPage', { page: -1 }, 400);
+  const limited = { ...policy, limit: 100, pageSize: 10 };
+  await admin('auditSettings', limited);
+  for (let i = 0; i < 105; i++)
+    history.record('knock', ip, 'Example ' + i, { device: 'Tablet', pin: 'never-copy' });
+  const filter = { search: 'tAbLeT', event: 'knock', outcome: 'success', from: at, to: at + 86400000 };
+  const page = await admin('auditPage', { ...filter, page: 2 });
+  assert.equal(page.total, 100);
+  assert.equal(page.pages, 10);
+  assert.equal(page.rows.length, 10);
+  assert.equal(page.rows[0].who, 'Example 94');
+  assert.ok(!JSON.stringify(page).includes('never-copy'));
+  assert.equal((await admin('auditExport', filter)).rows.length, 100);
+  assert.equal((await admin('state')).data.audit.length, 6);
+  await local('login', { username: 'never-copy', password: 'never-copy' }, 401);
+  const failed = await admin('auditPage', { outcome: 'failed' });
+  assert.equal(failed.rows[0].event, 'loginFailed');
+  assert.ok(!JSON.stringify(failed).includes('never-copy'));
+  await admin('auditSettings', { ...limited, renewals: false, failures: false });
+  history.close();
+  portal.init();
+  history.record('apiRenew', ip, 'test');
+  await local('login', {}, 401);
+  assert.equal(latest().event, 'auditSettings');
+  await admin('auditSettings', policy);
+  await local('login', { username: 'test', password });
+  await local('clearAudit', { current: password }, 400);
+  await local('clearAudit', { confirm: 'CLEAR', current: 'incorrect' }, 403);
+  assert.ok((await local('auditPage')).total > 1);
+  await local('clearAudit', { confirm: 'CLEAR', current: password });
+  assert.equal((await local('auditPage')).total, 1);
+  assert.equal(latest().event, 'auditCleared');
+}
+
 /** Run a single installation through setup, policy changes, enrollment and recovery. */
 async function test() {
   // Reject public management clients and cross-origin requests before setup.
@@ -253,6 +315,7 @@ async function test() {
     },
   };
   await admin('setup', { ...settings, username: 'test', password, setup: core.read('setup').key });
+  await auditTests(password);
   await managementTests();
   assert.equal((await user('state')).brand.title, 'Demo');
   await admin('settings', { ...settings, brand: { ...settings.brand, title: 'knocknock' } });
@@ -449,6 +512,25 @@ async function test() {
     const {domainId} = await admin('domain',domain);
     const saved = (await admin('state')).data.domains[0];
     assert.equal(saved.addresses.length,3);
+    const allows = async () => (await admin('state')).data.activeAllows;
+    const ipv6 = '2606:4700:4700::1111';
+    const dnsGrant = (await allows()).find(x => x.kind === 'DNS' && x.ip === ipv6);
+    assert.equal(verify(ipv6), 204);
+    const previous = process.env.PERMANENT_IPS;
+    try {
+      process.env.PERMANENT_IPS = '2606:4700:4700::/48';
+      assert.equal((await allows()).find(x => x.ref === dnsGrant.ref).permanent, true);
+      await admin('revokeAllow', { id: dnsGrant.ref }, 403);
+    } finally {
+      if (previous === undefined) delete process.env.PERMANENT_IPS;
+      else process.env.PERMANENT_IPS = previous;
+    }
+    await endpoint('admin', lan, 'signed-out')('revokeAllow', { id: dnsGrant.ref }, 401);
+    await admin('revokeAllow', { id: dnsGrant.ref });
+    assert.equal(verify(ipv6), 403);
+    assert.equal(verify(address), 204);
+    await admin('resolveDomain', { id: domainId });
+    assert.equal(verify(ipv6), 204);
     const snapshot = portal.store();
     const report = await admin('diagnose',{domainId,app:'*'});
     assert.deepEqual(report.addresses.map(a=>a.ip).sort(),saved.addresses.slice().sort());
@@ -477,6 +559,7 @@ async function test() {
     assert.equal(verify(address),403);
     await admin('removeBlock',{id:blockId});
     await admin('domain',{...domain,id:domainId,mode:'monitor'});
+    assert.ok(!(await allows()).some(x => x.kind === 'DNS' && x.source === domainId));
     assert.equal(verify(address),403);
     await admin('domain',{...domain,id:domainId});
     answers = ['1.1.1.1'];
@@ -487,7 +570,23 @@ async function test() {
     const linked = await admin('key',{name:'linked',uid:created.id,inherit:true});
     const renew = () => route(false,'POST','/api/v1/knock',{authorization:'Bearer '+linked.token},address);
     assert.deepEqual(renew()[1].applications,['media']);
+    const renewal = latest();
+    assert.equal(renewal.event, 'apiRenew');
+    assert.equal(renewal.ip, address);
+    assert.equal(renewal.who, 'linked');
+    assert.ok(!JSON.stringify(renewal).includes(linked.token));
     assert.equal(verify(address),204);
+    const apiGrant = (await allows()).find(x => x.kind === 'API key' && x.name === 'linked');
+    await admin('revokeAllow', { id: apiGrant.ref });
+    const revoked = latest();
+    assert.equal(revoked.ip, lan);
+    assert.equal(revoked.grantIp, address);
+    assert.equal(revoked.actor, 'test');
+    assert.equal(verify(address), 403);
+    assert.equal(verify('1.1.1.1'), 204);
+    assert.equal(renew()[0], 200);
+    await admin('revokeAllow', { id: apiGrant.ref }, 409);
+    assert.equal(verify(address), 204);
     await admin('editKey',{id:'linked',uid:created.id,apps:['media']});
     assert.equal(verify(address),403);
     assert.equal(renew()[0],200);
@@ -625,6 +724,10 @@ async function test() {
   assert.equal((await user('state',{invite})).deviceHint,'Office PC');
   await user('enroll', { invite, pin: '12345' }, 400);
   await user('enroll', { invite, pin: '125764' });
+  const enrolled = latest();
+  assert.equal(enrolled.method, 'New browser · Invitation + PIN');
+  assert.equal(enrolled.device, 'Browser');
+  assert.ok(!JSON.stringify(enrolled).includes(invite));
   await user('enroll', { invite, pin: '125764' }, 403);
   const passkey = await passkeyTests();
   await admin('copyInvite', { id: pending.id }, 410);
@@ -646,6 +749,11 @@ async function test() {
   assert.equal((await roam('state')).account.apps.length, 0);
   await roam('knock', { pin: '000000' }, 403);
   await roam('knock', { pin: '125764' });
+  const knock = latest();
+  assert.equal(knock.method, 'Remembered browser + PIN');
+  assert.equal(knock.previousIp, ip);
+  assert.equal(knock.grantIp, mobile);
+  assert.ok(knock.until > Date.now());
   assert.equal(verify(ip), 403);
   assert.equal(verify(mobile), 204);
   assert.equal(route(false, 'POST', '/api/v1/knock', { authorization: 'Bearer ' + bearer }, ip)[0], 200);
@@ -690,6 +798,13 @@ async function test() {
   assert.equal(stopped.expires, null);
   assert.deepEqual(stopped.apps, []);
   assert.equal(verify(mobile), 403);
+  await roam('knock');
+  assert.equal(latest().method, 'Remembered browser · One tap');
+  assert.equal(verify(mobile), 204);
+  const browser = (await admin('state')).data.activeAllows.find(x => x.kind === 'Browser' && x.ip === mobile);
+  await admin('revokeAllow', { id: browser.ref });
+  assert.equal(verify(mobile), 403);
+  assert.equal((await roam('state')).account.expires, null);
   await roam('knock');
   assert.equal(verify(mobile), 204);
   // A user can remove recovery alone. Admin revocation retires the entire slot.
@@ -808,8 +923,8 @@ async function recoveryTests(original, otp) {
   assert.equal(after.admin.last,undefined);
   for(const field of Object.keys(before).filter(k=>!['admin','audit'].includes(k)))
     assert.deepEqual(after[field],before[field],field);
-  assert.equal(after.audit[1].event,'adminPasswordAndMfaReset');
-  assert.equal(after.audit[3].event,'adminPasswordReset');
+  assert.equal(history.summary().audit[1].event,'adminPasswordAndMfaReset');
+  assert.ok(history.summary().audit.some(x => x.event === 'adminPasswordReset'));
   assert.deepEqual(core.read('authorizations'),grants);
 
   // Offline fallback reopens the wizard without discarding users or apps.
@@ -821,6 +936,87 @@ async function recoveryTests(original, otp) {
   assert.equal(core.read('setup'),undefined);
   assert.deepEqual(portal.store().users,before.users);
   assert.deepEqual(portal.store().apps,before.apps);
+  await adminPasskeyTests(newPassword);
+}
+
+/** Exercise administrator credentials independently of the public device and grant paths. */
+async function adminPasskeyTests(current) {
+  const local = endpoint('admin', '192.168.7.21', 'security');
+  const other = endpoint('admin', '192.168.7.22', 'other');
+  const sign = authenticator(process.env.ADMIN_ORIGIN);
+  const username = 'restored';
+  const label = 'Test phone';
+  const add = async () => {
+    const options = await local('adminRegisterOptions', { current, label });
+    assert.equal(options.rp.id, 'private.example.com');
+    return { challenge: options.challenge, credential: sign(options.challenge, options.user.id) };
+  };
+  const assertion = async counter => {
+    const { challenge } = await other('adminSignInOptions');
+    return { challenge, credential: sign(challenge, null, counter) };
+  };
+  await local('adminRegisterOptions', { current, label }, 401);
+  await endpoint('admin', ip)('adminSignInOptions', {}, 403);
+  await user('adminSignInOptions', {}, 403);
+  await local('login', { username, password: current });
+  await local('adminRegisterOptions', { current: 'wrong', label }, 403);
+  const abandoned = await add();
+  await local('logout');
+  await local('adminRegisterPasskey', abandoned, 401);
+  await local('login', { username, password: current });
+  await local('adminRegisterPasskey', abandoned, 403);
+  const registration = await add();
+  await local('adminRegisterPasskey', registration);
+  const state = await local('state');
+  assert.equal(state.data.adminPasskeys[0].label, label);
+  assert.ok(!JSON.stringify(state).includes(registration.credential.id));
+  assert.equal((await other('state')).data, null);
+  const first = await assertion(1);
+  await other('adminSignInPasskey', first);
+  assert.ok((await other('state')).data.adminPasskeys[0].last);
+  await other('adminSignInPasskey', first, 403);
+  await other('logout');
+
+  // Enabling MFA also protects existing passkeys. The same step cannot be used twice.
+  const s = portal.store();
+  const otp = new OTP.TOTP({ secret: new OTP.Secret({ size: 20 }) });
+  s.admin.secret = otp.secret.base32;
+  core.write('portal', s);
+  await other('adminSignInPasskey', await assertion(2), 400);
+  const code = otp.generate();
+  await other('adminSignInPasskey', { ...await assertion(2), code });
+  const loginEvent = latest();
+  assert.equal(loginEvent.passkey, label);
+  assert.equal(loginEvent.method, 'Passkey + authenticator');
+  assert.ok(!JSON.stringify(loginEvent).includes(registration.credential.id));
+  await other('clearAudit', { current, confirm: 'CLEAR' }, 400);
+  assert.equal(latest().event, 'adminSignInPasskey');
+  const id = state.data.adminPasskeys[0].ref;
+  await local('removeAdminPasskey', { id, current, code }, 401);
+  const pending = await assertion(3);
+  await local('removeAdminPasskey', {
+    id, current, code: otp.generate({ timestamp: Date.now() + 30000 }),
+  });
+  assert.equal((await other('state')).data, null);
+  assert.equal((await local('state')).hasAdminPasskeys, false);
+  await other('adminSignInPasskey', pending, 403);
+
+  const reset = async () => {
+    const password = crypto.randomBytes(22).toString('hex');
+    await other('recoverAdmin', { recoveryKey: portal.issueRecovery(true), password, confirmPassword: password });
+    current = password;
+  };
+  await reset();
+  const fresh = endpoint('admin', '192.168.7.23', 'fresh-admin');
+  await fresh('login', { username, password: current });
+  const options = await fresh('adminRegisterOptions', { current, label });
+  await fresh('adminRegisterPasskey', {
+    challenge: options.challenge, credential: sign(options.challenge, options.user.id),
+  });
+  const beforeRecovery = await assertion(4);
+  await reset();
+  await other('adminSignInPasskey', beforeRecovery, 403);
+  assert.equal((await fresh('state')).hasAdminPasskeys, false);
 }
 // #endregion
 
@@ -834,6 +1030,7 @@ server.listen(0, '127.0.0.1', async () => {
     process.exitCode = 1;
   } finally {
     server.close();
+    history.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

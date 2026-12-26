@@ -184,10 +184,11 @@ function manage(op,name,apps) {
  * @param {() => number} [clock] - Epoch milliseconds, injectable for tests.
  * @param {Function} [portalAllowed] - Checks a browser grant for the IP and scope.
  * @param {Function} [portalState] - Reads the current portal snapshot.
+ * @param {Function} [audit] - Records API outcomes without bearer material.
  * @returns {Function} Accepts listener flag, method, URL, headers and IP.
  *   Returns an array containing the HTTP status and optional response body.
  */
-function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
+function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({}),audit) {
   initialize(); effective();
   let grants=read('authorizations',[]);
   if(!Array.isArray(grants)) throw Error('Invalid authorizations');
@@ -221,13 +222,17 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({})) {
     const apps=k && dnsGrants.scopes(state,k);
     if(!apps?.length) {
       if(failures.size>=4096) failures.delete(failures.keys().next().value);
-      f.count++; failures.set(ip,f); return [401];
+      f.count++; failures.set(ip,f);
+      audit?.('apiRenewFailed', ip);
+      return [401];
     }
     const until=now+settings.authorization_hours*3600000;
     // A renewal moves one key to a new IP. Other keys retain independent grants.
+    const previous = grants.find(g => g.digest === k.digest && g.revision === k.revision && g.until > now);
     const next=grants.filter(g=>g.digest!==k.digest&&g.until>now);
     next.push({digest:k.digest,ip,until,revision:k.revision});
     write('authorizations',next); grants=next;
+    audit?.('apiRenew', ip, k.name, { grantIp: ip, previousIp: previous?.ip, until });
     console.log(new Date(now).toISOString(),'renewed',k.name);
     return [200,{expires:new Date(until).toISOString(),applications:apps}];
   };
@@ -253,7 +258,7 @@ function serve() {
   const portal=require('./portal');
   initialize();portal.init();require('./geo').start();
   dnsGrants.start();
-  const route=engine(Date.now,portal.allowed,portal.store);
+  const route=engine(Date.now,portal.allowed,portal.store,require('./audit').record);
   const proxy=process.env.TRUSTED_PROXY || 'ix-traefik-traefik-1';
   for(const port of [9000,9001,9002]) {
     const admin=port===9002, verify=port===9001;

@@ -49,7 +49,8 @@ The diagram describes policy outcomes. Unexpected storage or configuration error
 | Private data under `/data` | Owner and lifecycle |
 | --- | --- |
 | `config.json`, `authorizations.json` | App configuration, automation key digests and temporary API grants. The engine retains grants in memory. |
-| `portal.json`, `invitation.key` | Portal accounts, device records, grants, requests, policies, audit and the separate key used to reconstruct pending invitations. |
+| `portal.json`, `invitation.key` | Portal accounts, device records, grants, requests, policies and the separate key used to reconstruct pending invitations. |
+| `audit.sqlite` | [audit.js](../src/audit.js) uses Node's built-in SQLite module for events and retention settings. It imports the old portal array before clearing that array. ForwardAuth never queries this database. |
 | `setup.json`, `admin-recovery.json` | Sensitive bootstrap key or temporary recovery metadata. Keep backups private. |
 | `blocks.json` | Address rules compiled into process-local matchers by the network module. |
 | `geo-settings.json`, `GeoLite2-Country-CSV.zip` | Download configuration and local lookup data. [geo.js](../src/geo.js) validates replacements in a worker and switches readers after installation. |
