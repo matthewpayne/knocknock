@@ -40,8 +40,9 @@
  */
 /**
  * @typedef {{id:string, uid:string, digest:string, name:string, created:number,
- *   until:number, last?:number, ip?:string}} Device
+ *   until:number, last?:number, ip?:string, passkey?:Passkey}} Device
  */
+/** @typedef {{id:string, publicKey:string, counter:number, created:number, last?:number}} Passkey */
 /**
  * @typedef {{id:string, slug:string, name:string, url:string, icon:string,
  *   description:string, order:number, enabled:boolean, newTab:boolean}} Application
@@ -71,6 +72,8 @@ const network=require('./network'), geo=require('./geo');
 const domains=require('./domains');
 const pending=s=>(s.requests||[]).filter(r=>r.until>Date.now());
 const updates = require('./updates');
+const webauthn = require('@simplewebauthn/server');
+const challenges = new Map();
 const OTP = require('otpauth'),
   QR = require('qrcode');
 const { dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
@@ -411,6 +414,7 @@ function publicInfo(s, key, ip) {
       ? {
           name: u.name,
           policy: u.policy,
+          hasPasskey: !!d.passkey,
           expires: active ? u.grant.until : null,
           rememberUntil: Math.min(d.until, d.created + lifetime(s, u)),
           apps: active ? launcher(s, u) : [],
@@ -434,7 +438,11 @@ function adminInfo(s, management) {
     mfa: !!s.admin.secret,
     users: s.users.map(({ pin, ...u }) => ({ ...u, hasPin: !!pin })),
     apps: s.apps,
-    devices: s.devices.filter((d) => s.users.some((u) => live(s, d, u))).map(({ digest, ...d }) => d),
+    devices: s.devices.filter((d) => s.users.some((u) => live(s, d, u)))
+      .map(({ digest, passkey, ...d }) => d),
+    passkeys: s.devices.filter(d => d.passkey).map(({ id, uid, name, passkey }) => ({
+      id, uid, name, created: passkey.created, last: passkey.last,
+    })),
     invites: s.invites.filter((x) => x.until > Date.now()).map(({ digest, ...x }) => x),
     audit: s.audit,
     blocks:network.list(), geo:geo.status(), countryPolicy:s.countryPolicy,
@@ -926,9 +934,11 @@ function adminAction(s, b, ip, session, key, res) {
       check(user);
       delete user.grant;
       break;
+    case 'revokePasskey':
     case 'device': {
       const d = s.devices.find((x) => x.id === b.id);
-      check(d);
+      check(d && (action === 'device' || d.passkey));
+      subject = d.name;
       removeDevice(s, d);
       break;
     }
@@ -1033,6 +1043,120 @@ function adminAction(s, b, ip, session, key, res) {
 // #endregion
 
 // #region Public enrollment and requests
+/** SECURITY: Only a live invited browser with the account PIN may manage its passkey. */
+function enrolledBrowser(s, key) {
+  const d = s.devices.find(x => x.digest === key);
+  const u = d && s.users.find(x => x.enabled && live(s, d, x));
+  check(u && u.policy !== 'invite', 'Invitation required', 403);
+  return { d, u };
+}
+
+/** Manage recovery on the public listener. Only verified sign-in replaces a browser cookie. */
+async function passkeyAction(s, b, ip, key, res, host) {
+  check(!s.paused && s.admin, 'Unavailable', 403);
+  throttle('passkey:' + ip, 30, minute);
+  const rpID = new URL(host).hostname;
+  const register = ['registerOptions', 'registerPasskey'].includes(b.action);
+  if (b.action.endsWith('Options') || b.action === 'removePasskey') {
+    let options, device;
+    if (register || b.action === 'removePasskey') {
+      const { d, u } = enrolledBrowser(s, key);
+      throttle('pin:' + u.id);
+      throttle('browser:' + ip, 20);
+      check(same(pin(b.pin), u.pin), 'Incorrect PIN', 403);
+      attempts.delete('pin:' + u.id);
+      attempts.delete('browser:' + ip);
+      if (!register) {
+        check(d.passkey);
+        delete d.passkey;
+        log(s, b.action, ip, u.name);
+        return {};
+      }
+      check(!d.passkey, 'Already registered', 403);
+      device = d.id;
+      options = await webauthn.generateRegistrationOptions({
+        rpID, rpName: s.brand.title, userID: Buffer.from(d.id, 'hex'),
+        userName: u.name + ' · ' + d.name, attestationType: 'none',
+        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+        excludeCredentials: s.devices.filter(x => x.uid === u.id && x.passkey)
+          .map(x => ({ id: x.passkey.id })),
+      });
+    } else {
+      options = await webauthn.generateAuthenticationOptions({ rpID, userVerification: 'required' });
+    }
+    const now = Date.now();
+    for (const [id, entry] of challenges) if (entry.until <= now) challenges.delete(id);
+    check(challenges.size < 2048, 'Try later', 429);
+    challenges.set(options.challenge, { register, device, key, ip, host, until: now + 2 * minute });
+    return options;
+  }
+
+  return finishPasskey(s, b, ip, key, res, host, register);
+}
+
+/** Consume a challenge once, then commit verified credentials against fresh portal state. */
+async function finishPasskey(s, b, ip, key, res, host, register) {
+  const pending = challenges.get(b.challenge);
+  check(pending && pending.until > Date.now() && pending.register === register &&
+    pending.host === host && pending.key === key && pending.ip === ip, 'Invalid challenge', 403);
+  challenges.delete(b.challenge);
+  const response = b.credential;
+  const expected = {
+    response, expectedChallenge: b.challenge, expectedOrigin: host, expectedRPID: new URL(host).hostname,
+    requireUserVerification: true,
+  };
+  const source = register ? enrolledBrowser(s, key).d :
+    s.devices.find(x => x.passkey && x.passkey.id === response?.id);
+  check(source, 'Invalid credential', 403);
+  if (register) {
+    check(pending.device === source.id && !source.passkey, 'Invalid device', 403);
+  } else {
+    const handle = Buffer.from(source.id, 'hex').toString('base64url');
+    check(response.response?.userHandle === handle, 'Invalid credential', 403);
+  }
+  let result;
+  try {
+    result = register ? await webauthn.verifyRegistrationResponse(expected) :
+      await webauthn.verifyAuthenticationResponse({
+        ...expected, credential: {
+          id: source.passkey.id, counter: source.passkey.counter,
+          publicKey: Buffer.from(source.passkey.publicKey, 'base64url'),
+        },
+      });
+  } catch {
+    check(false, 'Invalid credential', 403);
+  }
+  // SECURITY: Verification yields. Re-read policy and reject concurrent removal or rotation.
+  s = store();
+  const d = s.devices.find(x => x.id === source.id);
+  const u = d && s.users.find(x => x.id === d.uid && x.enabled);
+  check(result.verified && pending.until > Date.now() && !s.paused && u && u.policy !== 'invite' &&
+    d.digest === source.digest && origin(process.env.PORTAL_ORIGIN || s.url) === host &&
+    !network.decide(ip, 'public', s).blocked, 'Access denied', 403);
+  const now = Date.now();
+  if (register) {
+    const { id, publicKey, counter } = result.registrationInfo.credential;
+    check(live(s, d, u) && !d.passkey && !s.devices.some(x => x.passkey?.id === id),
+      'Invalid registration', 403);
+    d.passkey = { id, publicKey: Buffer.from(publicKey).toString('base64url'), counter, created: now };
+    log(s, b.action, ip, u.name);
+    return {};
+  }
+  check(d.passkey?.id === source.passkey.id && d.passkey.counter === source.passkey.counter,
+    'Credential changed', 403);
+  check(s.devices.filter(x => x !== d && live(s, x, u)).length < s.daysMax,
+    'Device limit reached', 403);
+  // Replace this slot, invalidating the old cookie and its grant. Only knock grants access.
+  const value = token();
+  if (u.grant?.device === d.id) delete u.grant;
+  Object.assign(d, { digest: hash(value), created: now, until: now + lifetime(s, u), last: now, ip });
+  d.passkey.counter = result.authenticationInfo.newCounter;
+  d.passkey.last = now;
+  log(s, b.action, ip, u.name);
+  setCookie(res, false, value, Math.ceil((d.until - now) / 1000));
+  return {};
+}
+
 /** Process a request, enrollment or device action from the public portal. */
 function publicAction(s, b, ip, key, res) {
   const now = Date.now();
@@ -1086,7 +1210,8 @@ function publicAction(s, b, ip, key, res) {
     else u.pin = seal(pin(b.pin));
     s.invites = s.invites.filter((i) => i.uid !== u.id);
     if (d) removeDevice(s, d);
-    s.devices = s.devices.filter((x) => x.until > now);
+    // Expired cookies cannot authorize requests. Their passkeys can still restore a slot.
+    s.devices = s.devices.filter((x) => x.until > now || x.passkey);
     check(
       s.devices.filter((x) => live(s, x, u)).length < s.daysMax,
       'Device limit reached. Contact your administrator.',
@@ -1205,7 +1330,7 @@ async function handle(req, res, admin, ip, proxy) {
     let n = 0;
     for await (const c of req) {
       n += c.length;
-      check(n <= (admin ? 2100000 : 3000), 'Request too large', 413);
+      check(n <= (admin ? 2100000 : 16384), 'Request too large', 413);
       chunks.push(c);
     }
     let b;
@@ -1215,6 +1340,8 @@ async function handle(req, res, admin, ip, proxy) {
       check(false, 'Invalid request');
     }
     check(b && typeof b.action === 'string');
+    if (!admin && !['registerPasskey', 'signInPasskey'].includes(b.action))
+      check(n <= 3000, 'Request too large', 413);
     const cookie = (req.headers.cookie || '')
       .split(';')
       .map((x) => x.trim())
@@ -1245,6 +1372,9 @@ async function handle(req, res, admin, ip, proxy) {
         data: auth ? adminInfo(s, managementHealth(req, ip, proxy)) : null,
       });
     }
+    if (!admin && ['registerOptions', 'signInOptions', 'registerPasskey', 'signInPasskey',
+      'removePasskey'].includes(b.action))
+      return reply(res, await passkeyAction(s, b, ip, key, res, host));
     if (!admin) return reply(res, publicAction(s, b, ip, key, res));
     if (['resolveDomain','resolveAll','dnsHistory'].includes(b.action)) {
       check(auth,'Sign in again',401);

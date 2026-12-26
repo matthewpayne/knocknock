@@ -318,6 +318,29 @@ async function api(action, params = {}) {
 // #endregion
 
 // #region Public portal and enrollment
+/** Use native WebAuthn JSON conversion when available. Keep invitation and PIN fallback. */
+function supportsPasskeys() {
+  const api = window.PublicKeyCredential;
+  return window.isSecureContext && api?.parseCreationOptionsFromJSON &&
+    api.parseRequestOptionsFromJSON && api.prototype.toJSON;
+}
+
+/** The server verifies the signed challenge before issuing a replacement browser cookie. */
+async function usePasskey(register, pin) {
+  const options = await api(register ? 'registerOptions' : 'signInOptions', { pin });
+  const credential = register
+    ? await navigator.credentials.create({
+        publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+      })
+    : await navigator.credentials.get({
+        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      });
+  await api(register ? 'registerPasskey' : 'signInPasskey', {
+    challenge: options.challenge, credential: credential.toJSON(),
+  });
+  await refresh();
+}
+
 /** Mount the portal shell or an inert sample inside the administrator preview. */
 function gate(b, html, wide = false, preview = false) {
   const markup =
@@ -379,7 +402,12 @@ function portal(s, preview = false) {
       btn('Cancel', 'cancelInvite');
   } else if (!u)
     html +=
-      '<h1>Invitation required</h1><p>Open your private invitation link on this device. Contact your administrator if you need a new link.</p>' +
+      (supportsPasskeys() && !preview
+        ? '<h1>Welcome back</h1><p>Restore your remembered browser, then knock to authorize this network.</p>' +
+          '<p>Signing in ends access for the previous browser using this passkey.</p>' +
+          form('signInPasskey', '', 'Sign in with a passkey')
+        : '<h1>Invitation required</h1>') +
+      '<p>New here or lost your passkey? Open your private invitation link on this device. Contact your administrator if you need a new link.</p>' +
       help;
   else {
     html += '<div class="eyebrow">' + esc(s.ip) + '</div>';
@@ -423,6 +451,15 @@ function portal(s, preview = false) {
       u.policy === 'invite'
         ? '<p>A new invitation is required for the next authorization.</p>' + help
         : renew;
+    if (u.policy !== 'invite' && !preview && (u.hasPasskey || supportsPasskeys())) {
+      html += '<details' + (u.hasPasskey ? '' : ' open') + '><summary>' +
+        (u.hasPasskey ? 'Manage passkey' : 'Create a passkey') + '</summary>' +
+        (u.hasPasskey
+          ? '<p>Remove recovery for this browser and keep using your usual knock.</p>' +
+            form('removePasskey', pin(), 'Remove passkey')
+          : '<p>Recover this browser if its cookie expires or disappears. Confirm your Knocknock PIN to continue.</p>' +
+            form('registerPasskey', pin(), 'Create a passkey')) + '</details>';
+    }
     html +=
       '<p><small>Device expires ' + esc(when(u.rememberUntil)) + '</small></p>' +
       '<details class="access-controls"><summary>Manage access</summary>' +
@@ -619,6 +656,7 @@ function keyRow(x) {
 function linkedAccess(u, d = current.data, inline = false) {
   const linked = items=>items.filter(x=>x.uid===u.id);
   const devices = linked(d.devices), keys = linked(d.keys), domains = linked(d.domains), invites = linked(d.invites);
+  const passkeys = linked(d.passkeys);
   const live = u.enabled && u.grant?.until>Date.now() && devices.find(x=>x.id===u.grant.device);
   const ips = new Map();
   function add(ip, source) {
@@ -641,6 +679,9 @@ function linkedAccess(u, d = current.data, inline = false) {
     }).join('')) +
     group('Registered devices',devices.length,devices.map(x=>row(x.name,
       x.ip + ' · Last used ' + when(x.last) + ' · Expires ' + when(x.until),btn('Revoke','device',x.id,'danger'))).join('')) +
+    group('Passkeys', passkeys.length, passkeys.map(x => row(x.name,
+      'Created ' + when(x.created) + (x.last ? ' · Last sign-in ' + when(x.last) : ' · Never used'),
+      btn('Revoke passkey and device', 'revokePasskey', x.id, 'danger'))).join('')) +
     group('API keys',keys.length,btn('New linked key','linkedKey',u.id) + keys.map(keyRow).join('')) +
     group('Domain names',domains.length,btn('Add linked domain','linkedDomain',u.id) + domains.map(domainRow).join('')) +
     group('Active grant addresses',ips.size,ips.size ? blank('Network policies and emergency pause still apply.') +
@@ -677,7 +718,7 @@ function userFields(u, fromRequest = false) {
           false,
         ) +
         (u.hasPin ? toggle('Clear PIN so user chooses on re-enrollment', 'resetPin', false) : '') +
-        (fromRequest ? '' : '<p>Changing a PIN or return policy revokes remembered devices. Send the invitation separately.</p>') +
+        (fromRequest ? '' : '<p>Changing a PIN or return policy revokes remembered devices and passkeys. Send the invitation separately.</p>') +
         scopes(u.apps) +
         number('Remember days · 0 inherits default', 'days', u.days || 0, 0, 365) +
         number('Access hours · 0 inherits default', 'hours', u.hours || 0, 0, 720)
@@ -1506,6 +1547,16 @@ document.addEventListener('submit', async (e) => {
       return await saveIcon(file);
     }
     const b = Object.fromEntries(fd);
+    if (action === 'registerPasskey' || action === 'signInPasskey') {
+      f.reset();
+      try {
+        return await usePasskey(action === 'registerPasskey', b.pin);
+      } catch (err) {
+        if (err.name === 'NotAllowedError')
+          throw Error('Passkey request canceled or unavailable. Try again or use an invitation.');
+        throw err;
+      }
+    }
     b.id = f.dataset.id;
     for (const input of f.querySelectorAll('input[type=number]')) b[input.name] = Number(input.value);
     for (const k of ['enabled', 'disable', 'newTab', 'resetPin']) b[k] = fd.has(k);
@@ -1716,8 +1767,10 @@ document.addEventListener('click', async (e) => {
         ? 'You will need a new invitation to regain access.'
         : 'This browser will stay enrolled so you can knock again.';
       if (!confirm('Stop your access on this network? ' + next)) return;
+    } else if (op === 'device' || op === 'forget' || op === 'revokePasskey') {
+      if (!confirm('Remove this browser, its passkey and any network access it granted?')) return;
     } else if (
-      ['device', 'forget', 'deleteUser', 'deleteApp', 'revoke', 'cancel', 'disconnect'].includes(op) &&
+      ['deleteUser', 'deleteApp', 'revoke', 'cancel', 'disconnect'].includes(op) &&
       !confirm('Confirm ' + button.textContent.toLowerCase() + '?')
     )
       return;

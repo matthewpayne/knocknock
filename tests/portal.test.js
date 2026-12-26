@@ -71,6 +71,119 @@ const admin = endpoint('admin', lan),
 // #endregion
 
 // #region Portal scenarios
+/** Simulate a user-verified ES256 authenticator with a fresh key and no attestation. */
+function authenticator(origin) {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const { x, y } = publicKey.export({ format: 'jwk' });
+  const raw = crypto.randomBytes(32);
+  const id = raw.toString('base64url');
+  const sha = value => crypto.createHash('sha256').update(value).digest();
+  const rp = sha(new URL(origin).hostname);
+  let handle;
+  return (challenge, userHandle = null, counter = 1, clientOrigin = origin, flags = 5) => {
+    const type = userHandle ? 'webauthn.create' : 'webauthn.get';
+    const client = Buffer.from(JSON.stringify({ type, challenge, origin: clientOrigin }));
+    const response = { clientDataJSON: client.toString('base64url') };
+    if (userHandle) {
+      handle = userHandle;
+      // CBOR none attestation with a 164-byte authData field, including the COSE key.
+      response.attestationObject = Buffer.concat([
+        Buffer.from('a363666d74646e6f6e656761747453746d74a068617574684461746158a4', 'hex'),
+        rp, Buffer.from([0x45]), Buffer.alloc(20), Buffer.from([0, raw.length]), raw,
+        Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x, 'base64url'),
+        Buffer.from('225820', 'hex'), Buffer.from(y, 'base64url'),
+      ]).toString('base64url');
+    } else {
+      response.userHandle = handle;
+      const data = Buffer.concat([rp, Buffer.from([flags, 0, 0, 0, counter])]);
+      response.authenticatorData = data.toString('base64url');
+      response.signature = crypto.sign('sha256', Buffer.concat([data, sha(client)]), privateKey)
+        .toString('base64url');
+    }
+    return { id, rawId: id, type: 'public-key', response, clientExtensionResults: {} };
+  };
+}
+
+/** Cookie recovery must rotate the original slot without granting network access. */
+async function passkeyTests() {
+  const sign = authenticator(publicOrigin);
+  const guest = endpoint('public', mobile, 'fresh');
+  await guest('registerOptions', { pin: '125764' }, 403);
+  await user('registerOptions', { pin: '000000' }, 403);
+  const options = await user('registerOptions', { pin: '125764' });
+  assert.equal(options.rp.id, 'portal.example.com');
+  assert.equal(options.authenticatorSelection.residentKey, 'required');
+  const credential = sign(options.challenge, options.user.id);
+  const registration = { challenge: options.challenge, credential };
+  await guest('registerPasskey', registration, 403);
+  await user('registerPasskey', registration);
+  await user('registerPasskey', registration, 403);
+  assert.equal((await user('state')).account.hasPasskey, true);
+  const data = (await admin('state')).data;
+  assert.equal(data.passkeys.length, 1);
+  assert.ok(!JSON.stringify(data).includes(credential.id));
+  const old = cookies.public;
+  delete cookies.public;
+  assert.equal((await roam('state')).account, null);
+  const stale = await user('signInOptions');
+  const clock = Date.now;
+  try {
+    Date.now = () => clock() + 121000;
+    await user('signInPasskey', { challenge: stale.challenge, credential: sign(stale.challenge) }, 403);
+  } finally { Date.now = clock; }
+  const attempt = async () => {
+    const { challenge } = await roam('signInOptions');
+    return { challenge, credential: sign(challenge) };
+  };
+  const bad = await attempt();
+  await roam('signInPasskey', { ...bad, credential: sign('wrong') }, 403);
+  await roam('signInPasskey', bad, 403);
+  for (const [origin, flags] of [['https://wrong.example.com', 5], [publicOrigin, 1]]) {
+    const { challenge } = await attempt();
+    await roam('signInPasskey', { challenge, credential: sign(challenge, null, 1, origin, flags) }, 403);
+  }
+  // Simulate policy changes between challenge issuance and verification.
+  const saved = portal.store();
+  const original = saved.devices.find(d => d.passkey);
+  for (const change of [
+    (s, u) => { u.enabled = false; },
+    (s, u) => { u.policy = 'invite'; },
+    s => { s.paused = true; },
+    s => {
+      s.daysMax = 1;
+      s.devices.push({ ...original, id: 'other', digest: 'other', passkey: undefined });
+    },
+  ]) {
+    const pending = await attempt();
+    const s = portal.store();
+    change(s, s.users.find(u => u.id === original.uid));
+    core.write('portal', s);
+    await roam('signInPasskey', pending, 403);
+    core.write('portal', saved);
+  }
+  // A passkey outlives the cookie and reuses its slot even at the device limit.
+  const expired = portal.store();
+  expired.devices.find(d => d.passkey).until = Date.now() - 1;
+  expired.daysMax = 1;
+  core.write('portal', expired);
+  const good = await attempt();
+  await roam('signInPasskey', good);
+  const recovered = portal.store();
+  assert.equal(recovered.devices.filter(d => d.uid === original.uid).length, 1);
+  recovered.daysMax = saved.daysMax;
+  core.write('portal', recovered);
+  assert.notEqual(cookies.public, old);
+  assert.equal((await guest('state', {}, 200, { cookie: old })).account, null);
+  assert.equal((await roam('state')).account.expires, null);
+  assert.equal(verify(ip), 403);
+  assert.equal(verify(mobile), 403);
+  await roam('signInPasskey', good, 403);
+  await roam('signInPasskey', await attempt(), 403);
+  await user('knock', { pin: '125764' });
+  assert.equal(verify(ip), 204);
+  return sign;
+}
+
 /** Only a signed-in administrator may see management network details. */
 async function managementTests() {
   const original = process.env.ADMIN_CIDRS;
@@ -513,6 +626,7 @@ async function test() {
   await user('enroll', { invite, pin: '12345' }, 400);
   await user('enroll', { invite, pin: '125764' });
   await user('enroll', { invite, pin: '125764' }, 403);
+  const passkey = await passkeyTests();
   await admin('copyInvite', { id: pending.id }, 410);
   assert.deepEqual((await user('state')).account.apps, preview.account.apps);
   assert.equal(verify(ip), 204);
@@ -561,6 +675,8 @@ async function test() {
   assert.ok(!JSON.stringify(await user('state')).includes(profile.email));
   await user('settings', settings, 403, { origin: 'https://wrong.example.com' });
   await admin('device', { id: (await admin('state')).data.devices[0].id });
+  const { challenge } = await roam('signInOptions');
+  await roam('signInPasskey', { challenge, credential: passkey(challenge, false, 2) }, 403);
   assert.equal(verify(mobile), 403);
   assert.equal(verify(ip), 204);
   await admin('user', { ...profile, id, pin: '000027', policy: 'tap' });
@@ -576,6 +692,27 @@ async function test() {
   assert.equal(verify(mobile), 403);
   await roam('knock');
   assert.equal(verify(mobile), 204);
+  // A user can remove recovery alone. Admin revocation retires the entire slot.
+  const tapSign = authenticator(publicOrigin);
+  async function addTapKey() {
+    const options = await roam('registerOptions', { pin: '000027' });
+    await roam('registerPasskey', {
+      challenge: options.challenge, credential: tapSign(options.challenge, options.user.id),
+    });
+  }
+  await addTapKey();
+  await roam('removePasskey', { pin: '000027' });
+  assert.equal((await roam('state')).account.hasPasskey, false);
+  assert.equal(verify(mobile), 204);
+  await addTapKey();
+  const pendingSignIn = await roam('signInOptions');
+  await admin('revokePasskey', { id: (await admin('state')).data.passkeys[0].id });
+  await roam('signInPasskey', {
+    challenge: pendingSignIn.challenge, credential: tapSign(pendingSignIn.challenge),
+  }, 403);
+  assert.equal(verify(mobile), 403);
+  const third = (await admin('invite', { id })).invitation.split('#invite=')[1];
+  await roam('enroll', { invite: third, pin: '000027' });
   await roam('forget');
   assert.equal((await roam('state')).prompt, 'Shared word?');
   assert.equal(verify(mobile), 403);
