@@ -17,6 +17,7 @@
  * @property {AuditEntry[]} audit - Legacy import only. Empty after migration.
  * @property {AccessRequest[]} [requests]
  * @property {CountryPolicy} [countryPolicy]
+ * @property {{response:string,audit:boolean,templates:object[]}} [denials]
  * @property {boolean} [paused]
  * @property {number} days - Default remembered device lifetime.
  * @property {number} daysMax - Device limit per user.
@@ -76,6 +77,7 @@ const domains=require('./domains');
 const pending=s=>(s.requests||[]).filter(r=>r.until>Date.now());
 const updates = require('./updates');
 const history = require('./audit');
+const denials = require('./denials');
 const webauthn = require('@simplewebauthn/server');
 const challenges = new Map();
 const adminChallenges = new Map();
@@ -516,6 +518,7 @@ function adminInfo(s, management) {
     invites: s.invites.filter((x) => x.until > Date.now()).map(({ digest, ...x }) => x),
     ...history.summary(),
     blocks:network.list(), geo:geo.status(), countryPolicy:s.countryPolicy,
+    denials: s.denials || denials.defaults,
     requests:pending(s), requestGate:{enabled:s.requestGate?.enabled,prompt:s.requestGate?.prompt},
     settings: c.settings,
     ips: c.permanent_ips,
@@ -731,6 +734,30 @@ function recoverAdmin(s, b, ip) {
 // #endregion
 
 // #region Management actions
+/** Only stored template IDs and built-in choices may be assigned to a rule. */
+function denialMode(s, mode, inherit = false) {
+  check(mode === 'standard' || mode === 'stealth' || (inherit && mode === 'inherit') ||
+    s.denials?.templates.some(t => t.id === mode), 'Choose an available portal response');
+  return mode;
+}
+
+function ruleResponse(s, b, previous) {
+  return {
+    response: denialMode(s, b.response ?? previous?.response ?? 'inherit', true),
+    publicReason: text(b.publicReason ?? previous?.publicReason ?? '', 240),
+  };
+}
+
+/** Treat the administrator's message as plain text, including during preview. */
+function denialTemplate(b) {
+  const heading = text(b.heading, 100), message = text(b.message, 1500);
+  check(heading && message && [403, 404, '403', '404'].includes(b.status),
+    'Enter a heading, message and status');
+  for (const token of (heading + ' ' + message).match(/%[a-z_]+%/gi) || [])
+    check(/^%(site|reason|status|ip|country|support)%$/i.test(token), 'Unknown variable ' + token);
+  return { heading, message, status: Number(b.status) };
+}
+
 /**
  * Validate and update the in-memory account. The caller commits the entire
  * operation, including any request and invitation changes, before recording the event.
@@ -814,6 +841,38 @@ function adminAction(s, b, ip, session, key, res) {
   let result = {},
     subject = user?.name || '';
   switch (action) {
+    case 'denialSettings':
+      check(typeof b.audit === 'boolean');
+      s.denials = { ...(s.denials || denials.defaults), response: denialMode(s, b.response), audit: b.audit };
+      break;
+    case 'previewDenial':
+      return { html: denials.render(s.brand, denialTemplate(b), '192.0.2.10', 'CA',
+        'Access is restricted for this network.') };
+    case 'saveDenial':
+    case 'deleteDenial': {
+      const settings = s.denials || { ...denials.defaults, templates: [] };
+      const list = settings.templates;
+      const existing = list.find(t => t.id === b.id);
+      check(!b.id || existing, 'Response template no longer exists');
+      if (action === 'deleteDenial') {
+        check(existing, 'Choose a response template');
+        check(settings.response !== b.id && s.countryPolicy?.response !== b.id &&
+          !network.list().some(r => r.response === b.id), 'Change the rules or default using this template first.');
+        settings.templates = list.filter(t => t.id !== b.id);
+        subject = existing.name;
+      } else {
+        const name = text(b.name, 60);
+        check(name && !list.some(t => t !== existing && t.name.toLowerCase() === name.toLowerCase()),
+          'Choose a unique template name');
+        check(existing || list.length < 30, 'Use up to 30 templates');
+        const template = { id: existing?.id || id(), name, ...denialTemplate(b) };
+        if (existing) Object.assign(existing, template);
+        else list.push(template);
+        subject = name;
+      }
+      s.denials = settings;
+      break;
+    }
     case 'saveIcons':
       write('icons', validateIcons(b.icons));
       break;
@@ -835,6 +894,7 @@ function adminAction(s, b, ip, session, key, res) {
       check(others.length<200 && others.reduce((n,x)=>n+x.entries.length,0)+entries.length<=50000,'List capacity reached');
       try {permanentRules(entries);} catch {check(false,'Invalid IP or CIDR. No changes made.');}
       const rule={id:existing?.id ?? id(),name,scope,until,entries,override:b.override===true,monitor:b.monitor===true};
+      if (!scope.startsWith('app:')) Object.assign(rule, ruleResponse(s, b, existing));
       network.save(existing ? list.map(r=>r===existing ? rule : r) : [...list,rule]);
       subject=name;
       break;
@@ -875,7 +935,8 @@ function adminAction(s, b, ip, session, key, res) {
       const countries=[...new Set(text(b.countries,1500).toUpperCase().split(/[\s,]+/).filter(Boolean))];
       check(['off','allow','deny'].includes(b.mode)&&countries.every(x=>/^[A-Z]{2}$/.test(x)),'Use two-letter country codes');
       check(b.mode==='off'||(countries.length&&geo.status().build),'Install a database and choose countries first');
-      s.countryPolicy={countries,mode:b.mode,override:b.override===true,monitor:b.monitor===true,unknown:b.unknown===true};
+      s.countryPolicy={countries,mode:b.mode,override:b.override===true,monitor:b.monitor===true,
+        unknown:b.unknown===true,...ruleResponse(s,b,s.countryPolicy)};
       break;
     }
     case 'requestGate': {
@@ -1522,23 +1583,25 @@ async function handle(req, res, admin, ip, proxy) {
       'Content-Security-Policy',
       "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
     );
+    const portal = admin ? null : store();
+    const stealth = portal?.denials?.response === 'stealth';
+    if (!ip && stealth) return denials.notFound(res);
     check(
-      ip &&
-        (!admin ||
-          (onLAN(ip) && permanentRules(managementRanges()).matches(ip))),
+      ip && (!admin || (onLAN(ip) && permanentRules(managementRanges()).matches(ip))),
       'Forbidden',
       403,
     );
     // SECURITY: The management range check and HTTPS origin check must both pass.
     const host = 'https://' + req.headers.host;
-    const expected = admin ? process.env.ADMIN_ORIGIN : process.env.PORTAL_ORIGIN || store().url;
-    check(
-      expected && host === origin(expected) && req.headers['x-forwarded-proto'] === 'https',
-      'Check portal HTTPS origin',
-      403,
-    );
-    if(!admin)check(!network.decide(ip,'public',store()).blocked,'Forbidden',403);
-    if (req.method === 'GET' && webAsset(req.url, res, store().brand)) return;
+    const expected = admin ? process.env.ADMIN_ORIGIN : process.env.PORTAL_ORIGIN || portal.url;
+    const trustedOrigin = expected && host === origin(expected) && req.headers['x-forwarded-proto'] === 'https';
+    if (!trustedOrigin && stealth) return denials.notFound(res);
+    check(trustedOrigin, 'Check portal HTTPS origin', 403);
+    if (portal) {
+      const decision = network.decide(ip, 'public', portal);
+      if (decision.blocked) return denials.respond(req, res, portal, ip, decision);
+    }
+    if (req.method === 'GET' && webAsset(req.url, res, (portal || store()).brand)) return;
     const symbol = /^\/fluent\/([a-z0-9_]+)\.svg$/.exec(req.url);
     if (req.method === 'GET' && symbol && fluent.has(symbol[1])) {
       res.setHeader('Content-Type', 'image/svg+xml');
@@ -1561,6 +1624,7 @@ async function handle(req, res, admin, ip, proxy) {
       log(store(),'geoUpload',ip);
       return reply(res,{});
     }
+    if (stealth && (req.url !== '/portal' || req.method !== 'POST')) return denials.notFound(res);
     check(req.url === '/portal' && req.method === 'POST', 'Not found', 404);
     check(
       req.headers.origin === host &&

@@ -721,6 +721,13 @@ img.mark {
   }
 }
 dialog .row + h3, dialog p + h3 { margin-top: 20px; }
+.denial-preview {
+  width: 100%;
+  height: 320px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 14px 0;
+}
 
 /* Management health states use text as well as colour. */
 .health-status {

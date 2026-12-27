@@ -38,9 +38,9 @@ Enter your administrator name and password and press **Sign in**, or press **Sig
 
 On supported browsers, tap **Administrator name** to see saved passkeys alongside passwords in the browser's autofill suggestions. Select a passkey and approve the device prompt. If MFA is enabled, enter the authenticator code and choose **Finish passkey sign-in**. You can switch back to a password. The browser and password manager decide which suggestions appear. If none appear, the direct passkey button still works.
 
-On the private HTTPS management site, open **Settings → Passkeys**. Give each passkey a unique name, enter your current password and any required authenticator code, then choose **Create administrator passkey**. Approve the device prompt. For subsequent sign-ins, enter a fresh authenticator code if MFA is enabled and choose **Sign in with a passkey**. Password sign-in remains available. The LAN checks and 30-minute session lifetime apply to both methods.
+On the private HTTPS management site, open **Settings → Credentials → Passkeys**. Give each passkey a unique name, enter your current password and any required authenticator code, then choose **Create administrator passkey**. Approve the device prompt. For subsequent sign-ins, enter a fresh authenticator code if MFA is enabled and choose **Sign in with a passkey**. Password sign-in remains available. The LAN checks and 30-minute session lifetime apply to both methods.
 
-Administrator passkeys belong to the management hostname and are separate from public browser recovery. Use a browser with WebAuthn JSON support. To retire a passkey, expand its name under **Settings → Passkeys** and confirm with your password and any required authenticator code. Adding or removing a passkey signs out other administrators' sessions and invalidates outstanding console recovery keys. Changing the password or completing console recovery removes all administrator passkeys. Remove old entries from the authenticator separately.
+Administrator passkeys belong to the management hostname and are separate from public browser recovery. Use a browser with WebAuthn JSON support. To retire a passkey, expand its name under **Settings → Credentials → Passkeys** and confirm with your password and any required authenticator code. Adding or removing a passkey signs out other administrators' sessions and invalidates outstanding console recovery keys. Changing the password or completing console recovery removes all administrator passkeys. Remove old entries from the authenticator separately.
 
 Existing installations need no migration. The optional administrator records in `portal.json` contain public credentials, labels, counters and timestamps. Before rolling back, remove administrator passkeys while the controls are available. An older image may retain registrations it cannot manage.
 
@@ -85,7 +85,7 @@ Compare the Docker addresses with Traefik's HTTP Services list. The two portal s
 
 **Audit** shows 50 events per page by default. **Overview → Recent activity** shows the newest six. New events can include the device label, sign-in method, administrator, previous address and expiry. A passkey recovery restores a browser, so look for the subsequent knock to see when it authorized a network. Earlier events retain only the fields originally recorded.
 
-In **Settings → Audit & retention**, choose a maximum of 100–50,000 events, 1–3,650 days and 10–200 rows per page. The defaults retain the newest 10,000 events for up to 90 days. The first limit reached applies. Lowering either limit can delete events immediately. Recording successful API renewals and failed sign-ins is enabled by default. Failed events include the action and IP without submitted usernames or credentials. The history excludes individual ForwardAuth checks, rate-limited retries and requests rejected at the proxy boundary.
+In **Settings → Security → Audit & retention**, choose a maximum of 100–50,000 events, 1–3,650 days and 10–200 rows per page. The defaults retain the newest 10,000 events for up to 90 days. The first limit reached applies. Lowering either limit can delete events immediately. Recording successful API renewals and failed sign-ins is enabled by default. Failed events include the action and IP without submitted usernames or credentials. The history excludes individual ForwardAuth checks, rate-limited retries and requests rejected at the proxy boundary.
 
 Search by account, device, passkey or IP. Select an event type, authentication outcome or inclusive dates in your browser's timezone and choose **Apply filters**. **Export CSV** and **Export JSON** download all matching records across pages. CSV timestamps use UTC and JSON timestamps use epoch milliseconds. Keep exports private. Clearing history requires typing CLEAR and confirming with your administrator password and any enabled authenticator code. The clear action remains visible.
 
@@ -96,6 +96,41 @@ Before upgrading, stop the container and back up the entire data volume. Startup
 If several LAN clients show the router address, compare **Overview → Proxy and management health** with the workstation IP and check Traefik's client address. Hairpin NAT with source translation can hide individual clients. Split DNS can route internal hostnames directly to the LAN address of Traefik while preserving the HTTPS hostname. Check that the same HTTPS port is reachable internally. Verify the portal and protected apps see the intended address after any routing change. Clients sharing an address can share a network grant. Avoid trusting extra forwarded headers to compensate.
 
 ## Operator controls
+
+### Choose how the Knock portal responds to denied visitors
+
+Open **Access → Knock portal responses** in the private admin portal. Expand the current default to change it or create a page. Existing installations start with **Standard**. Changing a response does not block or allow any address by itself.
+
+| Choice | Result for a blocked visit to the portal home page |
+| --- | --- |
+| Standard | HTTP 403 with a generic Forbidden message |
+| Stealth | HTTP 404 with plain text and no site branding |
+| Custom | A named page with your portal title, logo and colours, served with HTTP 403 or 404 |
+
+Choose **New custom page**, enter an internal name, select a status, then write a heading and message. **Preview with sample data** uses a documentation address and sample reason. Save up to 30 pages. Choose one as the default or assign it to individual IP, CIDR, imported list or country rules. Editing a template changes every rule using it. Reassign those rules and the default before deleting a template.
+
+Use plain text. For example, a heading of `%site% · Access restricted` and a message of `%reason% Contact %support% if you need help.` use the following values.
+
+| Variable | Visible to the visitor |
+| --- | --- |
+| `%site%` | Portal brand name |
+| `%status%` | Selected HTTP status |
+| `%reason%` | Public reason entered on the rule, or a generic network or location explanation |
+| `%ip%` | Address reported by the trusted proxy |
+| `%country%` | Two-letter country code or Unknown |
+| `%support%` | Portal support email, blank if unset |
+
+The internal rule name and address list stay private. Only put information you intend to disclose in the public reason and template. A custom 404 still identifies your site. Use Stealth for an unbranded response.
+
+Only rules that actually block this request participate. An explicit response takes precedence over inherited defaults. Among explicit matches, Stealth wins, followed by Standard, then the first custom IP rule in list order, then a custom country rule. Monitor-only, expired and exempt rules cannot change the response.
+
+The portal default also controls whether invalid public routes and untrusted portal requests receive a plain 404 in Stealth mode. Untrusted requests never receive a branded page. The admin listener, protected app ForwardAuth responses and bearer-key renewal API keep their existing behaviour. Requests still reach Knocknock. Use [Traefik rate limiting](INSTALLATION.md) to reduce traffic before it reaches the container.
+
+**Audit blocked portal requests** records the client IP, matching rule, response type and status. Repeated entries for the same IP, rule and status are limited to one per minute, with a maximum of 120 entries per minute across the service. This setting only affects audit records.
+
+These optional settings use the existing portal and block files. Back up the data volume before upgrading. An older image ignores the response choices and may drop them when saving rules. Rolling back keeps the existing network restrictions but restores the earlier denial responses.
+
+### Review and revoke access
 
 Expand **Access → How access works** for the protected application decision order. Use **Settings → Network diagnostics** for the outcome of a specific IP and application.
 
@@ -117,9 +152,9 @@ The checkerboard in the editor shows transparent pixels. Use Trim padding to cro
 
 ## Portal colours and icons
 
-In **Settings → Appearance and enrollment**, choose Light, Dark or Follow browser. Follow browser responds to preference changes while the page is open. Existing installations start with their saved accent. Each palette has its own Ocean, Violet and Copper presets, colour pickers, contrast warning and reset. Check both previews, then select **Save portal settings**. A background image covers the page colour. Browser theme colour affects supported browser controls. The saved palette applies to the admin sign-in, administration pages and user portal. Check the contrast warnings before saving. Return to an open user portal tab to refresh its colours. Each mode has its own palette, so customise both when using Follow browser.
+In **Settings → Appearance**, choose Light, Dark or Follow browser. Follow browser responds to preference changes while the page is open. Existing installations start with their saved accent. Each palette has its own Ocean, Violet and Copper presets, colour pickers, contrast warning and reset. Check both previews, then select **Save portal settings**. A background image covers the page colour. Browser theme colour affects supported browser controls. The saved palette applies to the admin sign-in, administration pages and user portal. Check the contrast warnings before saving. Return to an open user portal tab to refresh its colours. Each mode has its own palette, so customise both when using Follow browser.
 
-Your existing portal logo is separate from the browser icon. Under **Browser and home screen icon**, upload a PNG, JPEG or WebP up to 2 MB, or select **Use saved portal logo** to make a copy. A square 512 px image works best. **Restore default icon** changes only the browser and home-screen artwork. Existing home-screen shortcuts may need to be removed and added again.
+Your existing portal logo is separate from the browser icon. Under **Settings → Appearance → Browser and home screen icon**, upload a PNG, JPEG or WebP up to 2 MB, or select **Use saved portal logo** to make a copy. A square 512 px image works best. **Restore default icon** changes only the browser and home-screen artwork. Existing home-screen shortcuts may need to be removed and added again.
 
 On a phone, open the regular portal address and use the browser’s Add to Home Screen command. The manifest launches the portal root. Avoid bookmarking an invitation URL. Access still requires the server to be online.
 

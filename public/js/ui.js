@@ -966,6 +966,52 @@ function enforcement(on, name, id = '') {
     (id ? 'data-rule="' + esc(id) + '"' : '') +
     '><span class="on">Enforced</span><span class="off">Monitoring</span></label>';
 }
+/** Template IDs select the saved page and its status together. */
+function responseChoices(d) {
+  return {
+    standard: 'Standard · 403 Forbidden', stealth: 'Stealth · 404 Not Found',
+    ...Object.fromEntries(d.denials.templates.map(t => [t.id, 'Custom · ' + esc(t.name) + ' · ' + t.status])),
+  };
+}
+
+function responseFields(d, rule) {
+  const choices = responseChoices(d);
+  return '<div class="rule-response"' + (rule?.scope?.startsWith('app:') ? ' hidden' : '') + '>' +
+    select('Knock portal response', 'response', rule?.response || 'inherit', {
+      inherit: 'Use portal default · ' + choices[d.denials.response], ...choices,
+    }) +
+    field('Public reason for %reason% (optional)', 'publicReason', rule?.publicReason, 'text', 'maxlength="240"') +
+    blank('Custom pages can show this reason. The internal rule name stays private.') + '</div>';
+}
+
+function denialSettings(d) {
+  const policy = d.denials;
+  return section('Knock portal responses',
+    '<details class="user-group"><summary>Default · ' + responseChoices(d)[policy.response] +
+    ' · ' + policy.templates.length + ' custom pages</summary>' +
+    blank('Choose what visitors see when a network or country rule blocks the Knock portal. Standard and Stealth hide branding. Custom pages identify your site, even with a 404.') +
+    form('denialSettings', select('Default response', 'response', policy.response, responseChoices(d)) +
+      toggle('Audit blocked portal requests (rate limited)', 'audit', policy.audit), 'Save default') +
+    '<h3>Custom pages</h3>' + btn('New custom page', 'newDenial') +
+    policy.templates.map(t => row(t.name, 'HTTP ' + t.status + ' · ' + t.heading,
+      btn('Edit or preview', 'editDenial', t.id) + btn('Delete', 'deleteDenial', t.id, 'danger'))).join('') +
+    blank('Assign a saved page here or on a deny rule. An explicit rule beats the default. For overlapping rules, Stealth wins, then Standard, then the first custom rule.') +
+    '</details>');
+}
+
+function denialEditor(t) {
+  modal(t ? 'Edit custom page' : 'New custom page',
+    form('saveDenial', field('Internal name', 'name', t?.name, 'text', 'required maxlength="60"') +
+      select('HTTP status', 'status', String(t?.status || 403), { 403: '403 Forbidden', 404: '404 Not Found' }) +
+      field('Heading', 'heading', t?.heading || 'Access denied', 'text', 'required maxlength="100"') +
+      '<label>Message<textarea name="message" rows="4" maxlength="1500" required>' +
+      esc(t?.message || '%reason%') + '</textarea></label>' +
+      blank('Use %site%, %status%, %reason%, %ip%, %country% or %support% in the heading or message. Values are public. Country is a two-letter code or Unknown.') +
+      btn('Preview with sample data', 'previewDenial') +
+      '<iframe class="denial-preview" sandbox title="Denial page preview" hidden></iframe>',
+    'Save custom page', t?.id || ''));
+}
+
 /** Show scope, lifetime, allow precedence and enforcement for one rule. */
 function networkRow(r) {
   const expired = r.until && r.until <= Date.now();
@@ -973,8 +1019,9 @@ function networkRow(r) {
   const detail = [
     r.entries.length === 1 ? r.entries[0] : r.entries.length + ' entries',
     scope,
+    r.scope?.startsWith('app:') ? '' : (responseChoices(current.data)[r.response] || 'Portal default'),
     r.until ? (expired ? 'Expired ' : 'Until ') + when(r.until) : 'Permanent',
-  ].join(' · ');
+  ].filter(Boolean).join(' · ');
   const override = '<label class="enforcement override-switch">' +
     '<input type="checkbox" role="switch" name="override" data-rule="' + esc(r.id) +
     '" aria-label="Override permanent allows for ' + esc(r.name) + '" ' +
@@ -1000,6 +1047,7 @@ function blockEditor(d, op, id) {
     form('block', field('Reason or list name', 'name', rule?.name, 'text', 'required') +
       (bulk ? '<label>Text file<input type="file" name="file" accept=".txt,.csv"></label>' : '') +
       addresses + select('Scope', 'scope', rule?.scope || '', scopes) +
+      responseFields(d, rule) +
       (rule ? blank('Current expiry · ' + expiry + '. Leave duration blank to keep it.') : '') +
       field('Hours from now (0 for permanent)', 'hours', rule ? '' : 0, 'number', 'min="0" max="87600"') +
       toggle('Override permanent allows', 'override', rule?.override) +
@@ -1255,6 +1303,8 @@ function allowRows(d) {
 
 /** Keep stored event codes stable and give older records readable titles too. */
 const auditTitles = {
+  portalDenied: 'Knock portal blocked by a rule', denialSettings: 'Portal response settings updated',
+  saveDenial: 'Custom denial page saved', deleteDenial: 'Custom denial page deleted',
   auditSettings: 'Audit retention settings updated', auditCleared: 'Audit history cleared',
   loginFailed: 'Administrator password sign-in failed',
   adminSignInPasskeyFailed: 'Administrator passkey sign-in failed',
@@ -1331,8 +1381,8 @@ function auditControls(d) {
       number('Retention days', 'days', a.days, 1, 3650),
       number('Events per page', 'pageSize', a.pageSize, 10, 200)) +
       toggle('Record successful API renewals', 'renewals', a.renewals) +
-      toggle('Record failed sign-ins and renewals', 'failures', a.failures), 'Save audit settings')) +
-    section('Clear audit history', '<details><summary>Delete all retained events</summary>' +
+      toggle('Record failed sign-ins and renewals', 'failures', a.failures), 'Save audit settings') +
+    '<details><summary>Delete all retained events</summary>' +
       blank('Export any records you need first. Only a record of this action will remain.') +
       form('clearAudit', field('Type CLEAR to confirm', 'confirm', '', 'text',
         'required pattern="CLEAR" autocomplete="off"') + password('Current password', 'current') +
@@ -1544,6 +1594,7 @@ function panel(d) {
             ),
         ) +
         domainsSection(d) +
+        denialSettings(d) +
         section('Deny · IPs and networks',
           blank('Enforced rules block matching traffic, including temporary grants. Permanent allows take priority unless Override is on. Monitoring shows matches in diagnostics without blocking.') +
           '<div class="actions">' + btn('Block IP or CIDR', 'newBlock', '', 'primary') +
@@ -1551,6 +1602,7 @@ function panel(d) {
           (d.blocks.map(networkRow).join('') || blank('No deny rules configured.'))) +
         section('Country rules',blank('Applies to the portal, API and all protected apps. Manage the country database in Settings. Disabled policies have no effect.')+
           form('countryPolicy',select('Policy','mode',p.mode||'off',{off:'Disabled',allow:'Allow only selected countries',deny:'Block selected countries'})+
+          responseFields(d, p) +
           countryPicker(p.countries || ['CA'])+
           toggle('Block unknown locations','unknown',p.unknown??true)+enforcement(!p.monitor && !!p.mode, 'country rules')+
           toggle('Override permanent allows','override',p.override),'Save country policy'))
@@ -1576,25 +1628,26 @@ function panel(d) {
               '<p>PNG, JPEG or WebP up to 250 KB. Update router and DNS separately for URL changes.</p>',
             'Save portal settings',
           ),
-        ),
-        'Icons': section(
-          'Browser and home screen icon',
+        ) + section('Browser and home screen icon',
           '<div class="row"><img class="mark" alt="Current icon" src="/icon-192.png">' +
-          (d.brand.logo ? btn('Use saved portal logo','useLogo') : '') + btn('Restore default icon','defaultIcon') + '</div>' +
-          form('saveIcons', '<label>PNG, JPEG or WebP (512 px recommended)<input type="file" name="iconFile" accept="image/png,image/jpeg,image/webp" required></label>', 'Save icon'),
+          (d.brand.logo ? btn('Use saved portal logo','useLogo') : '') + '</div>' +
+          form('saveIcons', '<label>PNG, JPEG or WebP (512 px recommended)<input type="file" name="iconFile" accept="image/png,image/jpeg,image/webp" required></label>', 'Save icon') +
+          '<details><summary>Reset icon</summary>' + btn('Restore default icon','defaultIcon') + '</details>',
         ),
-        'Request form': section('Request form',form('requestGate',toggle('Accept requests, including unknown addresses','enabled',d.requestGate.enabled)+
-          field('Challenge shown to visitors','prompt',d.requestGate.prompt||'What is our shared word?')+
-          field('Answer (blank keeps current answer)','answer','','password','autocomplete="new-password"'),'Save form')),
+        'Security': section('Request form',
+          form('requestGate', toggle('Accept requests, including unknown addresses', 'enabled', d.requestGate.enabled) +
+            field('Challenge shown to visitors', 'prompt', d.requestGate.prompt || 'What is our shared word?') +
+            field('Answer (blank keeps current answer)', 'answer', '', 'password', 'autocomplete="new-password"'),
+          'Save form')) + auditControls(d) +
+          blank('Configure blocked visitor responses in Access → Knock portal responses.'),
         'Network diagnostics': diagnosticForm(d),
-        'Audit & retention': auditControls(d),
         'DNS': dnsSettings(d.dns),
         'Country database': section('Country database · GeoLite2',row(g.build?'Database installed '+when(g.build):'No database installed',
         (g.error?'Update failed · ':'')+'Last attempt '+when(g.last),btn('Update now','geoUpdate'))+
         form('geoConfig',grid(field('MaxMind account ID','account',g.account),field('License key (blank keeps saved key)','secret','','password','autocomplete="new-password"'))+
           toggle('Check for a new database daily','automatic',g.automatic),'Save credentials')+
         form('uploadGeo','<label>GeoLite2 Country CSV ZIP<input required type="file" name="database" accept=".zip"></label>','Install database')),
-        'Passkeys': section('Administrator passkeys',
+        'Credentials': section('Passkeys (' + d.adminPasskeys.length + ')',
           '<p>Use a passkey instead of your administrator name and password. ' +
           'Your private network restrictions and authenticator settings still apply.</p>' +
           '<p>Adding or removing a passkey signs out other administrator sessions.</p>' +
@@ -1603,22 +1656,22 @@ function panel(d) {
             (k.last ? 'Last used ' + esc(when(k.last)) : 'Never used') + '</p>' +
             form('removeAdminPasskey', password('Current password', 'current') +
               (d.mfa ? code(true) : ''), 'Remove administrator passkey', k.ref) +
-            '</details>').join('') || blank('No administrator passkeys registered.'))) +
-          section('Add a passkey', supportsPasskeys()
+            '</details>').join('') || blank('No administrator passkeys registered.')) +
+          '<h3>Add a passkey</h3>' + (supportsPasskeys()
             ? form('adminRegisterPasskey',
                 field('Passkey name', 'label', '', 'text', 'required maxlength="50"') +
                 password('Current password', 'current') + (d.mfa ? code(true) : ''),
                 'Create administrator passkey')
-            : blank('Use a browser with passkey support to register a passkey.')),
-        'Credentials': section(
-          'Administrator credentials',
+            : blank('Use a browser with passkey support to register a passkey.'))) +
+        section('Username and password',
           '<p>Changing your password removes all administrator passkeys.</p>' +
           form(
             'credentials',
             field('Username', 'username', d.username, 'text', 'required') +
               password('Current password', 'current') +
               password('New password (optional)', 'password', '') +
-              (d.mfa ? code(true) + toggle('Disable authenticator', 'disable', false) : ''),
+              (d.mfa ? code(true) + '<details><summary>Disable authenticator</summary>' +
+                toggle('Disable when saving credentials', 'disable', false) + '</details>' : ''),
             'Save credentials',
           ),
         ),
@@ -1803,6 +1856,10 @@ async function imageData(fd, k, previous = '') {
 // #region Delegated form and button events
 document.addEventListener('change', async (event) => {
   const control = event.target;
+  if (control.form?.dataset.action === 'block' && control.name === 'scope') {
+    control.form.querySelector('.rule-response').hidden = control.value.startsWith('app:');
+    return;
+  }
   if (control.form?.dataset.action === 'diagnose' && control.name === 'domainId') {
     const ip = control.form.elements.ip;
     ip.disabled = !!control.value;
@@ -1878,6 +1935,8 @@ document.addEventListener('submit', async (e) => {
       return await refresh();
     }
     if (action === 'clearAudit' && !confirm('Permanently delete all audit events?')) return;
+    if (action === 'credentials' && fd.has('disable') &&
+      !confirm('Disable administrator authenticator verification?')) return;
     if (action === 'removeAdminPasskey' &&
       !confirm('Remove this passkey and sign out other administrator sessions?')) return;
     if (['registerPasskey', 'signInPasskey', 'adminRegisterPasskey', 'adminSignInPasskey'].includes(action)) {
@@ -1932,6 +1991,7 @@ document.addEventListener('submit', async (e) => {
     }
     for(const k of ['override','monitor','automatic','verified','unknown']) b[k]=fd.has(k);
     if (action === 'countryPolicy') b.countries = fd.getAll('countries').join(',');
+    if (action === 'denialSettings') b.audit = fd.has('audit');
     if (action === 'block' || action === 'countryPolicy') b.monitor = !fd.has('enforced');
     if (action === 'block' && fd.get('hours') === '') delete b.hours;
     if(action==='uploadGeo'){
@@ -2014,6 +2074,16 @@ document.addEventListener('click', async (e) => {
     d = current.data;
   button.disabled = true;
   try {
+    if (op === 'newDenial' || op === 'editDenial')
+      return denialEditor(d.denials.templates.find(t => t.id === id));
+    if (op === 'previewDenial') {
+      const frame = button.form.querySelector('iframe');
+      const result = await api(op, Object.fromEntries(new FormData(button.form)));
+      frame.srcdoc = result.html;
+      frame.hidden = false;
+      return;
+    }
+    if (op === 'deleteDenial' && !confirm('Delete this custom page?')) return;
     if (['newBlock', 'importBlock', 'editBlock'].includes(op)) return blockEditor(d, op, id);
     if (op === 'review') return reviewRequest(d, d.requests.find(x => x.ref === id));
     if(['removeBlock','reject','geoUpdate'].includes(op)){

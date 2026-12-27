@@ -12,6 +12,8 @@
  * @property {string} scope - Empty for all public routes, public for portal/API, or app:<slug>.
  * @property {boolean} monitor - Report without enforcement.
  * @property {boolean} override - An enforced match can supersede a permanent allow.
+ * @property {string} [response] - Public portal response mode or template ID.
+ * @property {string} [publicReason] - Optional visitor-facing explanation.
  * @property {number|null} until - Expiration in epoch milliseconds, null for permanent.
  */
 /**
@@ -87,6 +89,12 @@ function decide(ip,scope,state,now=Date.now(),config=core().effective(),details)
       scope:r.scope || '', enforced:!r.monitor, override:!!r.override,
       result:r.monitor?'Monitor only':!blocks?(permanent?'Permanent allow wins':'Trusted domain wins'):
         trusted?'Overrides trusted allows':'Blocked'};
+    // Presentation is selected only after enforcement. Never use it to decide access.
+    if (scope === 'public' && blocks) {
+      reason.id = r.id;
+      reason.response = r.response;
+      reason.publicReason = r.publicReason;
+    }
     if (details && r.filter) {
       if (!details.has(r)) {
         // Narrow the matching list only once per rule, even for all-app reports.

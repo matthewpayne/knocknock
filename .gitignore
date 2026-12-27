@@ -8,6 +8,7 @@
 !/src/app.js
 !/src/portal.js
 !/src/audit.js
+!/src/denials.js
 !/src/updates.js
 !/tests/
 !/tests/app.test.js
