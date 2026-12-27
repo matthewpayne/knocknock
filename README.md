@@ -1,13 +1,13 @@
-# KnockKnock
+# <img src="public/images/knock-192.png" width="36" height="36" alt="" align="absmiddle"> Knocknock
 
-**Port knocking for today.** KnockKnock puts a feature-rich IP allowlist in front of your homelab using Traefik’s ForwardAuth middleware.
+**Port knocking for today.** Knocknock puts a feature-rich IP allowlist in front of your homelab using Traefik’s ForwardAuth middleware.
 
 Give trusted people temporary access to your self-hosted apps. A family member can authorize their home connection from a phone, then open Jellyfin on a TV that shares the same public IP. The TV needs no extra software. Jellyfin still handles sign-in.
 
 Choose which apps each person can reach and how long access lasts. Revoke a single grant or pause access across all protected apps.
 
 - **[Mobile invitations and knocks](docs/PORTALS.md#accounts)** — Send a single-use link. Guests open it on their phone, then knock again with a PIN or one tap from the remembered browser.
-- **[Dynamic DNS](docs/CONFIGURATION.md#allow--domain-names)** — Allow a hostname you control. KnockKnock refreshes its IPv4 and IPv6 addresses automatically as your home IP changes.
+- **[Dynamic DNS](docs/CONFIGURATION.md#allow--domain-names)** — Allow a hostname you control. Knocknock refreshes its IPv4 and IPv6 addresses automatically as your home IP changes.
 - **[Scripted access](docs/API.md#renew-an-address)** — Use the [PowerShell script](scripts/Renew.ps1) or call the API to authorize the caller’s IP for selected apps and renew access on a schedule.
 - **[Country blocks](#network-controls-and-access-requests)** — Monitor which connections would match a country rule before enforcing it on the portal, a single app or all public routes.
 
@@ -26,7 +26,7 @@ Choose which apps each person can reach and how long access lasts. Revoke a sing
 
 1. An administrator assigns applications and sends a single-use invitation privately.
 2. The recipient opens the invitation on a trusted browser and enrolls the device. The default grant lasts 24 hours.
-3. Traefik asks KnockKnock about each new protected HTTP request. An authorized IP can reach the app’s login page. Other addresses receive HTTP 403.
+3. Traefik asks Knocknock about each new protected HTTP request. An authorized IP can reach the app’s login page. Other addresses receive HTTP 403.
 4. Renew from a remembered browser or automate renewal with the [Windows script](scripts/Renew.ps1) or [API](docs/API.md).
 
 **An IP represents a connection.** Anyone sharing an authorized public address can reach the same sign-in page. Mobile networks, VPNs, shared carrier addresses and IPv6 can change who shares an IP. Keep application logins enabled. This project has no independent security audit.
