@@ -28,7 +28,15 @@ Paste just the key value into the wizard. Set a unique administrator name and a 
 
 In Settings you can change the setup values, update credentials, enroll optional authenticator MFA, and customize the theme, logo, background, text and accent color. Use a QR-capable TOTP authenticator. Keep an offline recovery copy of your authenticator enrollment and private data. There is no password reset email. Changes to DNS, TLS, admin LAN ranges and Traefik routes remain deployment settings. If PORTAL_ORIGIN is set, it locks the user origin to that value. Otherwise changing the URL in Settings updates the accepted origin and future invitations. Changing a hostname requires new browser enrollment.
 
+### Mobile administration
+
+At widths up to 800 pixels, open **Menu** beside the site name to switch sections, refresh, pause or resume access, or sign out. In **Settings**, tap the current subsection name to choose another. Select an item, tap outside or press Escape to close a menu. The pause warning stays visible while the menu is closed.
+
 ### Administrator passkeys
+
+Enter your administrator name and password and press **Sign in**, or press **Sign in with a passkey** without filling in those two fields. Both methods share a single authenticator code field, shown only when MFA is enabled.
+
+On supported browsers, tap **Administrator name** to see saved passkeys alongside passwords in the browser's autofill suggestions. Select a passkey and approve the device prompt. If MFA is enabled, enter the authenticator code and choose **Finish passkey sign-in**. You can switch back to a password. The browser and password manager decide which suggestions appear. If none appear, the direct passkey button still works.
 
 On the private HTTPS management site, open **Settings → Passkeys**. Give each passkey a unique name, enter your current password and any required authenticator code, then choose **Create administrator passkey**. Approve the device prompt. For subsequent sign-ins, enter a fresh authenticator code if MFA is enabled and choose **Sign in with a passkey**. Password sign-in remains available. The LAN checks and 30-minute session lifetime apply to both methods.
 

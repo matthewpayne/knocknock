@@ -496,8 +496,80 @@ function portalSettings(b, url, days, max) {
 // #endregion
 
 // #region Administrator setup and editors
+/** Let the browser suggest discoverable credentials without interrupting password entry. */
+async function offerAdminPasskey(f) {
+  if (f.autofillRequest || f.selectedPasskey || !f.isConnected || f.querySelector('.primary').disabled)
+    return;
+  const controller = new AbortController();
+  f.autofillRequest = controller;
+  // The server expires challenges after two minutes. Never reuse one after a long idle period.
+  const expires = Date.now() + 110000;
+  const timer = setTimeout(() => controller.abort(), 110000);
+  try {
+    if (!await PublicKeyCredential.isConditionalMediationAvailable() || controller.signal.aborted) return;
+    const options = await api('adminSignInOptions');
+    if (controller.signal.aborted || !f.isConnected) return;
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      mediation: 'conditional', signal: controller.signal,
+    });
+    if (!credential || controller.signal.aborted || !f.isConnected || Date.now() >= expires) return;
+    // Hold the assertion only on this form while the administrator completes the shared MFA field.
+    f.selectedPasskey = { challenge: options.challenge, credential: credential.toJSON() };
+    for (const input of [f.elements.username, f.elements.password]) {
+      input.disabled = true;
+      input.closest('label').hidden = true;
+    }
+    f.querySelector('.login-passkey').hidden = true;
+    f.querySelector('.error').textContent = '';
+    const otp = f.elements.code;
+    if (!otp || /^\d{6}$/.test(otp.value)) return f.requestSubmit();
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'login-back';
+    back.textContent = 'Use password instead';
+    back.addEventListener('click', () => adminGate(current));
+    f.append(back);
+    otp.pattern = '[0-9]{6}';
+    f.querySelector('.primary').textContent = 'Finish passkey sign-in';
+    otp.focus();
+    f.selectionTimer = setTimeout(() => {
+      if (!f.isConnected) return;
+      adminGate(current);
+      notice('Passkey request expired. Sign in again.');
+    }, expires - Date.now());
+  } catch {
+    // Conditional UI is optional. Explicit passkey and password sign-in remain available.
+  } finally {
+    clearTimeout(timer);
+    if (f.autofillRequest === controller) delete f.autofillRequest;
+  }
+}
+
+function stopAdminAutofill() {
+  const f = root.querySelector('form[data-action="login"]');
+  f?.autofillRequest?.abort();
+  clearTimeout(f?.selectionTimer);
+}
+
+/** Enter submits the password form. The passkey button only needs the shared MFA code. */
+function adminLogin(s) {
+  const passkey = supportsPasskeys() && s.hasAdminPasskeys;
+  return '<form data-action="login">' +
+    field('Administrator name', 'username', '', 'text',
+      passkey ? 'required autocomplete="username webauthn"' : 'required autocomplete="username"') +
+    password('Password', 'password', 'required autocomplete="current-password"') +
+    (s.requiresAdminCode ? code(true) : '') +
+    '<span class="error" role="alert"></span>' + submit('Sign in') +
+    (passkey
+      ? '<button type="submit" class="login-passkey" formnovalidate>Sign in with a passkey</button>'
+      : '') +
+    '</form>';
+}
+
 /** Show first-run setup or administrator sign-in with recovery. */
 function adminGate(s) {
+  stopAdminAutofill();
   if (s.setup) {
     gate(
       fallback,
@@ -518,14 +590,7 @@ function adminGate(s) {
     gate(
       s.brand || fallback,
       '<h1>Administrator sign-in</h1><p>Private network only</p>' +
-        (supportsPasskeys() && s.hasAdminPasskeys
-          ? form('adminSignInPasskey', code(), 'Sign in with a passkey')
-          : '') +
-        form(
-          'login',
-          field('Administrator name', 'username', '', 'text', 'required') + password('Password') + code(),
-          'Sign in',
-        ) +
+        adminLogin(s) +
         '<details><summary>Recover administrator access</summary>' +
         '<p>Generate a single-use key in the container shell. It expires in 10 minutes. Resetting your password removes all administrator passkeys.</p>' +
         '<pre>node /app/app.js reset-admin</pre>' +
@@ -536,6 +601,13 @@ function adminGate(s) {
           password('Confirm new password', 'confirmPassword', 'required autocomplete="new-password"'),
           'Reset password') + '</details>',
     );
+  const f = root.querySelector('form[data-action="login"]');
+  if (f?.querySelector('.login-passkey') && window.PublicKeyCredential.isConditionalMediationAvailable) {
+    const offer = () => offerAdminPasskey(f);
+    f.elements.username.addEventListener('focus', offer);
+    f.elements.username.addEventListener('pointerdown', offer);
+    offer();
+  }
 }
 const tabs = ['Overview', 'Users', 'Apps', 'Devices', 'API keys', 'Access', 'Requests', 'Settings', 'Audit'];
 const blank = (t) => '<p>' + esc(t) + '</p>';
@@ -1557,7 +1629,8 @@ function panel(d) {
               form('mfaStart', password('Current password', 'current'), 'Show setup QR code'),
             )),
       };
-      return '<nav class="settings-menu" aria-label="Settings sections">' +
+      return menuToggle('settings-sections', settingsPage) +
+        '<nav id="settings-sections" class="settings-menu admin-menu" aria-label="Settings sections">' +
         Object.keys(pages).map(label => btn(label, 'settingPage', label, label === settingsPage ? 'active' : '')).join('') +
         '</nav>' + Object.entries(pages).map(([label, content]) =>
           '<div data-setting="' + label + '"' + (label === settingsPage ? '' : ' hidden') + '>' + content + '</div>').join('');
@@ -1594,23 +1667,54 @@ async function copyLink(value) {
     dialog.querySelector('textarea').select();
   }
 }
+/** Mobile disclosures use the same section buttons as the desktop navigation. */
+function menuToggle(id, label) {
+  return '<button type="button" class="menu-toggle" aria-expanded="false" aria-controls="' + id +
+    '"><span>' + esc(label) + '</span></button>';
+}
+
+function closeMenu(toggle, focus = false) {
+  toggle.setAttribute('aria-expanded', 'false');
+  document.getElementById(toggle.getAttribute('aria-controls')).classList.remove('expanded');
+  if (focus) toggle.focus();
+}
+
+// Close on selection, outside click, Escape or a switch back to desktop layout.
+function dismissMenus(focus = false) {
+  for (const toggle of root.querySelectorAll('.menu-toggle[aria-expanded="true"]'))
+    closeMenu(toggle, focus);
+}
+
+document.addEventListener('click', event => {
+  const toggle = event.target.closest('.menu-toggle');
+  const open = toggle?.getAttribute('aria-expanded') === 'true';
+  dismissMenus(!!event.target.closest('.admin-menu button'));
+  if (!toggle || open) return;
+  toggle.setAttribute('aria-expanded', 'true');
+  document.getElementById(toggle.getAttribute('aria-controls')).classList.add('expanded');
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') dismissMenus(true);
+});
+window.matchMedia?.('(max-width: 800px)').addEventListener('change', () => dismissMenus());
+
 /** Render navigation, pause state and the selected management view. */
 function admin(d) {
-  root.innerHTML =
-    '<header>' +
-    brand(d.brand) +
-    '<div class="actions"><small>Administration</small>' +
+  const actions =
     (d.paused
       ? btn('Resume access', 'resume', '', 'primary')
       : btn('Pause all access', 'pause', '', 'emergency')) +
-    btn('Refresh', 'refresh') +
-    btn('Sign out', 'logout') +
-    '</div></header><main>' +
+    btn('Refresh', 'refresh') + btn('Sign out', 'logout');
+  root.innerHTML =
+    '<header class="admin-header">' + brand(d.brand) +
+    '<div class="actions"><small>Administration</small>' + actions + '</div>' +
+    menuToggle('admin-sections', 'Menu') + '</header><main>' +
     (d.paused
       ? '<div class="paused" role="alert"><strong>All protected access is paused</strong><br>Permanent IPs, domains, user grants and API keys are blocked. Administration remains available.</div>'
       : '') +
-    '<nav>' +
+    '<nav id="admin-sections" class="admin-menu" aria-label="Administration">' +
     tabs.map((t) => btn(t==='Requests'&&d.requests.length?t+' ('+d.requests.length+')':t, 'tab', t, t === tab ? 'active' : '')).join('') +
+    '<div class="menu-actions">' + actions + '</div>' +
     '</nav><h1>' +
     tab +
     '</h1>' +
@@ -1745,17 +1849,28 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target,
     fd = new FormData(f),
-    action = f.dataset.action,
-    button = f.querySelector('button.primary');
+    action = f.dataset.action === 'login' && (f.selectedPasskey || e.submitter?.classList.contains('login-passkey'))
+      ? 'adminSignInPasskey' : f.dataset.action,
+    button = f.querySelector('button.primary'),
+    passkeyButton = f.querySelector('.login-passkey');
+  if (action === 'adminSignInPasskey' && f.elements.code && !f.elements.code.reportValidity()) return;
+  if (f.dataset.action === 'login' || action === 'recoverAdmin') stopAdminAutofill();
   button.disabled = true;
+  if (passkeyButton) passkeyButton.disabled = true;
   try {
+    if (f.selectedPasskey) {
+      const back = f.querySelector('.login-back');
+      if (back) back.disabled = true;
+      await api('adminSignInPasskey', { ...f.selectedPasskey, code: fd.get('code') });
+      return await refresh();
+    }
     if (action === 'saveIcons') {
       const file = fd.get('iconFile');
       if (file.size > 2000000 || !['image/png','image/jpeg','image/webp'].includes(file.type))
         throw Error('Choose a PNG, JPEG or WebP up to 2 MB.');
       return await saveIcon(file);
     }
-    const b = Object.fromEntries(fd);
+    const b = action === 'adminSignInPasskey' ? { code: fd.get('code') } : Object.fromEntries(fd);
     if (action === 'auditFilter') {
       if (b.start && b.end && b.start > b.end) throw Error('Check the date range.');
       auditFilters = b;
@@ -1766,7 +1881,7 @@ document.addEventListener('submit', async (e) => {
     if (action === 'removeAdminPasskey' &&
       !confirm('Remove this passkey and sign out other administrator sessions?')) return;
     if (['registerPasskey', 'signInPasskey', 'adminRegisterPasskey', 'adminSignInPasskey'].includes(action)) {
-      f.reset();
+      if (action !== 'adminSignInPasskey') f.reset();
       try {
         return await usePasskey(action, b);
       } catch (err) {
@@ -1882,9 +1997,13 @@ document.addEventListener('submit', async (e) => {
       );
     else if (current.data) notice('Saved');
   } catch (err) {
-    problem(err, f);
+    if (f.selectedPasskey && f.isConnected) {
+      adminGate(current);
+      problem(err, root.querySelector('form[data-action="login"]'));
+    } else problem(err, f);
   } finally {
     button.disabled = false;
+    if (passkeyButton) passkeyButton.disabled = false;
   }
 });
 // Resolve the button even if the click landed on a child icon.
@@ -1924,6 +2043,7 @@ document.addEventListener('click', async (e) => {
     }
     if (op === 'settingPage') {
       settingsPage = id;
+      root.querySelector('[aria-controls="settings-sections"] span').textContent = id;
       for (const page of root.querySelectorAll('[data-setting]')) page.hidden = page.dataset.setting !== id;
       for (const item of root.querySelectorAll('[data-op="settingPage"]')) {
         item.classList.toggle('active', item.dataset.id === id);
