@@ -286,6 +286,100 @@ async function auditTests(password) {
   assert.equal(latest().event, 'auditCleared');
 }
 
+/** Public denial pages change the reply only. Never disclose rule names or accept raw HTML. */
+async function denialTests() {
+  const get = (peer, path = '/', headers = {}) => fetch(url + path, {
+    headers: { peer, 'x-forwarded-proto': 'https', ...headers },
+  });
+  const settings = response => admin('denialSettings', { response, audit: true });
+  const data = async () => (await admin('state')).data;
+  const denied = { name: 'Internal list', scope: 'public', entries: '2001:db8:7::/48' };
+  const visitor = '2001:db8:7::21';
+  const page = {
+    name: 'Office', status: 403, heading: '%site% · %status%',
+    message: '%reason% · %ip% · %country% · %support% <script>unsafe</script>',
+  };
+  const guest = endpoint('admin', lan, 'anonymous');
+  await guest('saveDenial', page, 401);
+  await guest('previewDenial', page, 401);
+  await guest('denialSettings', { response: 'stealth', audit: true }, 401);
+  await admin('saveDenial', { ...page, status: 200 }, 400);
+  await admin('saveDenial', { ...page, heading: '%secret%' }, 400);
+  await admin('block', { ...denied, response: 'missing' }, 400);
+  const preview = await admin('previewDenial', page);
+  assert.match(preview.html, /192\.0\.2\.10/);
+  assert.equal((await data()).denials.templates.length, 0);
+  await admin('saveDenial', page);
+  await admin('saveDenial', { ...page, name: 'Other', status: '404', heading: 'Sorry' });
+  const [first, second] = (await data()).denials.templates;
+  await admin('block', denied);
+  const id = (await data()).blocks[0].id;
+  assert.equal((await get(visitor)).status, 403);
+  assert.equal(latest().event, 'portalDenied');
+  assert.equal(latest().ip, visitor);
+  assert.equal(latest().who, denied.name);
+  const recorded = (await admin('auditPage', { event: 'portalDenied' })).count;
+  await get(visitor);
+  assert.equal((await admin('auditPage', { event: 'portalDenied' })).count, recorded);
+  await admin('denialSettings', { response: 'standard', audit: false });
+  assert.equal((await get('2001:db8:7::22')).status, 403);
+  assert.equal((await admin('auditPage', { event: 'portalDenied' })).count, recorded);
+  await settings('stealth');
+  const hidden = await get(visitor);
+  assert.equal(hidden.status, 404);
+  assert.equal(await hidden.text(), '404 page not found\n');
+  assert.equal((await get(visitor, '/ui.js')).status, 404);
+  const post = await fetch(url + '/portal', { method: 'POST', headers: {
+    peer: visitor, 'x-forwarded-proto': 'https',
+  } });
+  assert.equal(post.status, 404);
+  assert.equal(await post.text(), '404 page not found\n');
+  assert.equal(route(false, 'POST', '/api/v1/knock', {}, visitor)[0], 403);
+  assert.equal((await get(ip, '/missing')).status, 404);
+  assert.equal((await get(ip)).status, 200);
+  assert.equal((await get(ip, '/', { 'x-forwarded-proto': 'http' })).status, 404);
+  await admin('block', { ...denied, id, response: 'standard' });
+  assert.equal((await get(visitor)).status, 403);
+  await admin('block', { ...denied, id, response: first.id, publicReason: 'Use <VPN> %ip%' });
+  const custom = await get(visitor);
+  assert.equal(custom.status, 403);
+  assert.match(custom.headers.get('content-type'), /text\/html/);
+  assert.equal(custom.headers.get('cache-control'), 'no-store');
+  const html = await custom.text();
+  assert.match(html, /Use &lt;VPN&gt; %ip%/);
+  assert.ok(html.includes(visitor) && html.includes('403'));
+  assert.ok(!html.includes(denied.name) && !html.includes('<script>'));
+  await endpoint('public', visitor)('state', {}, 403);
+  await admin('deleteDenial', { id: first.id }, 400);
+  await admin('block', { ...denied, id, response: second.id });
+  const other = await get(visitor);
+  assert.equal(other.status, 404);
+  assert.match(await other.text(), /Sorry/);
+  await admin('block', { ...denied, name: 'Second match', response: 'stealth', monitor: true });
+  const extra = (await data()).blocks[1].id;
+  assert.match(await (await get(visitor)).text(), /Sorry/);
+  await admin('setEnforcement', { id: extra, monitor: false });
+  assert.equal(await (await get(visitor)).text(), '404 page not found\n');
+  await admin('removeBlock', { id: extra });
+  await admin('removeBlock', { id });
+  await settings(first.id);
+  await admin('block', denied);
+  assert.match(await (await get(visitor)).text(), /Access is restricted for this network/);
+  await admin('removeBlock', { id: (await data()).blocks[0].id });
+  await admin('deleteDenial', { id: first.id }, 400);
+  await admin('countryPolicy', { mode: 'allow', countries: 'CA', unknown: true, response: first.id,
+    publicReason: 'Location restricted' });
+  const country = await get('2001:db8::1');
+  assert.equal(country.status, 403);
+  assert.match(await country.text(), /Location restricted · 2001:db8::1 · US/);
+  assert.equal((await get(ip)).status, 200);
+  await admin('countryPolicy', { mode: 'off', countries: '', response: 'inherit', publicReason: '' });
+  await settings('standard');
+  await admin('deleteDenial', { id: first.id });
+  await admin('deleteDenial', { id: second.id });
+  assert.equal((await data()).denials.templates.length, 0);
+}
+
 /** Run a single installation through setup, policy changes, enrollment and recovery. */
 async function test() {
   // Reject public management clients and cross-origin requests before setup.
@@ -691,6 +785,7 @@ async function test() {
   assert.match(combined.reasons[1].detail,/US is outside/);
   await admin('removeBlock',{id:await getBlock()});
   await admin('countryPolicy',{mode:'off',countries:''});
+  await denialTests();
   await admin('geoConfig',{account:'282',secret:'dummy-test-key',automatic:true});
   const originalFetch=global.fetch;
   try{
