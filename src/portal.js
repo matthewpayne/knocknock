@@ -25,7 +25,7 @@
  * @property {{light:ThemePalette, dark:ThemePalette}} [brand.palettes]
  */
 /** @typedef {{name:string, password:string, secret?:string, last?:number,
- *   credentialRevision?:string, passkeys?:AdminPasskey[]}} AdminAccount */
+ *   credentialRevision?:string, passkeyMfa?:string, passkeys?:AdminPasskey[]}} AdminAccount */
 /** @typedef {Passkey & {ref:string, label:string}} AdminPasskey */
 /** @typedef {{ip:string, device:string, until:number}} AccessGrant */
 /**
@@ -506,6 +506,7 @@ function adminInfo(s, management) {
     management,
     username: s.admin.name,
     mfa: !!s.admin.secret,
+    requiresPasskeyCode: requiresPasskeyCode(s.admin),
     adminPasskeys: (s.admin.passkeys || []).map(({ ref, label, created, last }) =>
       ({ ref, label, created, last })),
     users: s.users.map(({ pin, ...u }) => ({ ...u, hasPin: !!pin })),
@@ -563,6 +564,10 @@ function otp(secret) {
     digits: 6,
     period: 30,
   });
+}
+/** Existing enrollments stay strict. Only a verified administrator assertion can use this exception. */
+function requiresPasskeyCode(admin) {
+  return !!admin?.secret && admin.passkeyMfa !== 'verified';
 }
 /** Check an enrolled factor and advance the accepted time step to prevent reuse. */
 function factor(a, code) {
@@ -720,6 +725,7 @@ function recoverAdmin(s, b, ip) {
   s.admin.credentialRevision = token();
   if (record.resetMfa) {
     delete s.admin.secret;
+    delete s.admin.passkeyMfa;
     delete s.admin.last;
   }
   log(s, record.resetMfa ? 'adminPasswordAndMfaReset' : 'adminPasswordReset', ip, s.admin.name);
@@ -1005,6 +1011,7 @@ function adminAction(s, b, ip, session, key, res) {
       }
       if (b.disable === true) {
         delete s.admin.secret;
+        delete s.admin.passkeyMfa;
         delete s.admin.last;
       }
       sessions.clear();
@@ -1017,10 +1024,21 @@ function adminAction(s, b, ip, session, key, res) {
       session.pending = { secret: new OTP.Secret({ size: 20 }).base32, end: now + 5 * minute };
       return { qr: otp(session.pending.secret).toString() };
     }
+    case 'passkeyMfa':
+      check(s.admin.secret, 'Enable the authenticator first');
+      check(['strict', 'verified'].includes(b.passkeyMfa), 'Choose a passkey sign-in policy');
+      confirmAdmin(s, b, ip, key);
+      s.admin.passkeyMfa = b.passkeyMfa;
+      subject = requiresPasskeyCode(s.admin) ? 'Extra code required' : 'Device verification only';
+      s.admin.credentialRevision = token();
+      sessions.clear();
+      authenticate(res);
+      break;
     case 'mfaConfirm': {
       throttle('confirm:' + ip);
       check(!s.admin.secret && session.pending?.end > now, 'Restart enrollment');
       s.admin.secret = session.pending.secret;
+      s.admin.passkeyMfa = b.passkeyMfa === 'verified' ? 'verified' : 'strict';
       factor(s.admin, b.code);
       s.admin.credentialRevision = token();
       sessions.clear();
@@ -1215,7 +1233,7 @@ function saveAdminPasskeys(s, event, ip, res, passkey) {
 
 /**
  * SECURITY: Only the management listener can reach this flow. A verified assertion replaces
- * the password at sign-in. The existing authenticator factor and session lifetime still apply.
+ * the password at sign-in. The server applies the current passkey policy after verifying the assertion.
  */
 async function adminPasskeyAction(s, b, ip, key, res, host) {
   check(s.admin, 'Complete setup first', 403);
@@ -1283,11 +1301,12 @@ async function adminPasskeyAction(s, b, ip, key, res, host) {
   }
   const credential = current.find(k => k.id === source.id && k.ref === source.ref);
   check(credential && credential.counter === source.counter, 'Passkey changed', 403);
-  factor(s.admin, b.code);
+  const extraCode = requiresPasskeyCode(s.admin);
+  if (extraCode) factor(s.admin, b.code);
   credential.counter = result.authenticationInfo.newCounter;
   credential.last = Date.now();
   log(s, b.action, ip, s.admin.name, {
-    passkey: credential.label, method: s.admin.secret ? 'Passkey + authenticator' : 'Passkey',
+    passkey: credential.label, method: extraCode ? 'Passkey + authenticator' : 'Passkey',
   });
   authenticate(res);
   attempts.delete('admin:' + ip);
@@ -1679,6 +1698,7 @@ async function handle(req, res, admin, ip, proxy) {
         setup: !s.admin,
         hasAdminPasskeys: !!s.admin?.passkeys?.length,
         requiresAdminCode: !!s.admin?.secret,
+        requiresPasskeyCode: requiresPasskeyCode(s.admin),
         pageTitle: s.brand.pageTitle,
         brand: auth ? undefined : {
           title: s.brand.title, pageTitle: s.brand.pageTitle, theme: s.brand.theme,

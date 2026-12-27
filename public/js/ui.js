@@ -523,7 +523,11 @@ async function offerAdminPasskey(f) {
     f.querySelector('.login-passkey').hidden = true;
     f.querySelector('.error').textContent = '';
     const otp = f.elements.code;
-    if (!otp || /^\d{6}$/.test(otp.value)) return f.requestSubmit();
+    if (otp && current.requiresPasskeyCode === false) {
+      otp.disabled = true;
+      otp.closest('label').hidden = true;
+    }
+    if (!otp || otp.disabled || /^\d{6}$/.test(otp.value)) return f.requestSubmit();
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'login-back';
@@ -552,7 +556,14 @@ function stopAdminAutofill() {
   clearTimeout(f?.selectionTimer);
 }
 
-/** Enter submits the password form. The passkey button only needs the shared MFA code. */
+function passkeyPolicy(strict) {
+  return select('Passkey sign-in', 'passkeyMfa', strict ? 'strict' : 'verified', {
+    verified: 'Device verification only',
+    strict: 'Device verification plus authenticator code',
+  }) + blank('Password sign-in always requires a code while the authenticator is enabled.');
+}
+
+/** Keep password MFA required even when a verified passkey can sign in directly. */
 function adminLogin(s) {
   const passkey = supportsPasskeys() && s.hasAdminPasskeys;
   return '<form data-action="login">' +
@@ -560,6 +571,8 @@ function adminLogin(s) {
       passkey ? 'required autocomplete="username webauthn"' : 'required autocomplete="username"') +
     password('Password', 'password', 'required autocomplete="current-password"') +
     (s.requiresAdminCode ? code(true) : '') +
+    (passkey && s.requiresAdminCode && s.requiresPasskeyCode === false
+      ? blank('The code is only needed for password sign-in.') : '') +
     '<span class="error" role="alert"></span>' + submit('Sign in') +
     (passkey
       ? '<button type="submit" class="login-passkey" formnovalidate>Sign in with a passkey</button>'
@@ -906,11 +919,13 @@ function managementPanel(d) {
     '</details>' +
     row('Management HTTPS', 'Protocol reported by the trusted proxy',
       h.https ? badge('HTTPS', 'ok') : badge('Unverified')) +
-    row('Administrator MFA', d.mfa ? 'Authenticator enrolled' : 'Enable in Settings → Authenticator.',
+    row('Administrator MFA', d.mfa
+      ? (d.requiresPasskeyCode ? 'Code required for passwords and passkeys.' : 'Code required for passwords. Passkeys use device verification.')
+      : 'Password sign-in has no second factor. Enable in Settings → Credentials → Authenticator.',
       d.mfa ? badge('Enabled', 'ok') : badge('Off', 'review')) +
     row('Administrator passkeys', passkeyCount
       ? (lastUsed ? 'Last passkey sign-in · ' + when(lastUsed) : 'No passkey sign-ins yet.') +
-        ' Manage in Settings → Credentials.'
+        ' Device verification required. Manage in Settings → Credentials.'
       : 'Add a passkey in Settings → Credentials.',
       passkeyCount ? badge(passkeyCount + ' registered', 'ok') : badge('None', 'review')) +
     row('External isolation', 'Check the firewall and admin router separately. This page cannot verify internet reachability.',
@@ -1329,6 +1344,7 @@ const auditTitles = {
   adminRegisterPasskey: 'Administrator added a passkey',
   adminSignInPasskey: 'Administrator signed in with a passkey',
   removeAdminPasskey: 'Administrator removed a passkey',
+  passkeyMfa: 'Administrator changed passkey verification',
   mfaConfirm: 'Administrator enabled authenticator MFA',
   enroll: 'Invitation accepted and network access granted',
   knock: 'Remembered browser authorized a network',
@@ -1683,13 +1699,14 @@ function panel(d) {
                 toggle('Disable when saving credentials', 'disable', false) + '</details>' : ''),
             'Save credentials',
           ),
-        ),
-        'Authenticator': (d.mfa
-          ? section('Authenticator enabled', blank('An authenticator code is required at sign-in.'))
-          : section(
-              'Optional authenticator',
-              form('mfaStart', password('Current password', 'current'), 'Show setup QR code'),
-            )),
+        ) +
+        section('Authenticator', d.mfa
+          ? blank('Authenticator enabled.') +
+              form('passkeyMfa', passkeyPolicy(d.requiresPasskeyCode) +
+                blank('Saving signs out other administrator sessions and invalidates pending recovery keys.') +
+                password('Current password', 'current') + code(true), 'Save passkey policy')
+          : blank('Add a time-based code to password sign-in and choose whether passkeys need one too.') +
+              form('mfaStart', password('Current password', 'current'), 'Show setup QR code')),
       };
       return menuToggle('settings-sections', settingsPage) +
         '<nav id="settings-sections" class="settings-menu admin-menu" aria-label="Settings sections">' +
@@ -1919,7 +1936,9 @@ document.addEventListener('submit', async (e) => {
       ? 'adminSignInPasskey' : f.dataset.action,
     button = f.querySelector('button.primary'),
     passkeyButton = f.querySelector('.login-passkey');
-  if (action === 'adminSignInPasskey' && f.elements.code && !f.elements.code.reportValidity()) return;
+  const needsCode = current.requiresPasskeyCode !== false;
+  if (action === 'adminSignInPasskey' && needsCode && f.elements.code && !f.elements.code.reportValidity()) return;
+  if (action === 'adminSignInPasskey' && !needsCode) fd.delete('code');
   if (f.dataset.action === 'login' || action === 'recoverAdmin') stopAdminAutofill();
   button.disabled = true;
   if (passkeyButton) passkeyButton.disabled = true;
@@ -2026,7 +2045,7 @@ document.addEventListener('submit', async (e) => {
       login.elements.username.value = result.username;
       login.elements.password.focus();
       modal('Password reset', blank(result.resetMfa
-        ? 'Sign in with the new password, then re-enable MFA in Settings → Authenticator.'
+        ? 'Sign in with the new password, then re-enable MFA in Settings → Credentials → Authenticator.'
         : 'Sign in with the new password and your authenticator code if enabled.'));
       return;
     }
@@ -2052,7 +2071,7 @@ document.addEventListener('submit', async (e) => {
         '<img alt="Authenticator enrollment QR code" width="240" src="' +
           esc(r.qr) +
           '">' +
-          form('mfaConfirm', code(true), 'Enable authenticator'),
+          form('mfaConfirm', passkeyPolicy(false) + code(true), 'Enable authenticator'),
       );
       return;
     }
