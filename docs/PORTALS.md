@@ -40,11 +40,20 @@ These examples use fictional data.
 
 ### Administrator passkeys
 
-Enter your administrator name and password and press **Sign in**, or press **Sign in with a passkey** without filling in those two fields. Both methods share a single authenticator code field, shown only when MFA is enabled.
+Enter your administrator name and password and press **Sign in**, or press **Sign in with a passkey** without filling in those two fields. With authenticator MFA enabled, always enter a code for password sign-in. For passkeys, the extra code depends on the administrator’s policy.
 
-On supported browsers, tap **Administrator name** to see saved passkeys alongside passwords in the browser's autofill suggestions. Select a passkey and approve the device prompt. If MFA is enabled, enter the authenticator code and choose **Finish passkey sign-in**. You can switch back to a password. The browser and password manager decide which suggestions appear. If none appear, the direct passkey button still works.
+On supported browsers, tap **Administrator name** to see saved passkeys alongside passwords in the browser's autofill suggestions. Select a passkey and approve the device prompt. If prompted, enter the authenticator code and choose **Finish passkey sign-in**. You can switch back to a password. The browser and password manager decide which suggestions appear. If none appear, the direct passkey button still works.
 
-On the private HTTPS management site, open **Settings → Credentials → Passkeys**. Give each passkey a unique name, enter your current password and any required authenticator code, then choose **Create administrator passkey**. Approve the device prompt. For subsequent sign-ins, enter a fresh authenticator code if MFA is enabled and choose **Sign in with a passkey**. Password sign-in remains available. The LAN checks and 30-minute session lifetime apply to both methods.
+On the private HTTPS management site, open **Settings → Credentials → Passkeys**. Give each passkey a unique name, enter your current password and any required authenticator code, then choose **Create administrator passkey**. Approve the device prompt. For subsequent sign-ins, enter a fresh code if required by the passkey policy and choose **Sign in with a passkey**. Password sign-in remains available. The LAN checks and 30-minute session lifetime apply to both methods.
+
+#### Choose when a passkey needs an extra code
+
+Open **Settings → Credentials → Authenticator**. During authenticator setup or after enrollment, choose a **Passkey sign-in** option.
+
+- **Device verification only** uses the passkey’s built-in verification, such as a fingerprint or device PIN. This is the default shown during new authenticator setup.
+- **Device verification plus authenticator code** also requires a fresh six-digit code. Existing authenticator enrollments keep this setting after upgrading.
+
+To change the policy after enrollment, enter your current password and a fresh authenticator code, then select **Save passkey policy**. This signs out other administrator sessions and invalidates outstanding recovery keys. The policy applies to all administrator passkeys. Adding or removing passkeys and changing credentials still require the password and an authenticator code while MFA is enabled.
 
 Administrator passkeys belong to the management hostname and are separate from public browser recovery. Use a browser with WebAuthn JSON support. To retire a passkey, expand its name under **Settings → Credentials → Passkeys** and confirm with your password and any required authenticator code. Adding or removing a passkey signs out other administrators' sessions and invalidates outstanding console recovery keys. Changing the password or completing console recovery removes all administrator passkeys. Remove old entries from the authenticator separately.
 

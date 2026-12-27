@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Combine passkeys, password and authenticator settings under Credentials. Allow administrators to choose whether a verified passkey also requires an authenticator code. Existing MFA enrollments keep requiring it.
+
 - Move default Knock portal responses and custom pages to Settings → Security. Keep individual rule overrides in Access and rename the request form section Registration Secret.
 - Show administrator passkey registration and last use alongside MFA status. Explain forwarded address counts and hairpin NAT.
 - Refresh the portal walkthrough and screenshots.

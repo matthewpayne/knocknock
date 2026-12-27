@@ -1081,6 +1081,8 @@ async function adminPasskeyTests(current) {
   core.write('portal', s);
   await other('adminSignInPasskey', await assertion(2), 400);
   assert.equal((await other('state')).requiresAdminCode, true);
+  assert.equal((await other('state')).requiresPasskeyCode, true);
+  assert.equal((await user('state')).requiresPasskeyCode, undefined);
   const code = otp.generate();
   await other('adminSignInPasskey', { ...await assertion(2), code });
   const loginEvent = latest();
@@ -1091,12 +1093,32 @@ async function adminPasskeyTests(current) {
   assert.equal(latest().event, 'adminSignInPasskey');
   const id = state.data.adminPasskeys[0].ref;
   await local('removeAdminPasskey', { id, current, code }, 401);
-  const pending = await assertion(3);
-  await local('removeAdminPasskey', {
-    id, current, code: otp.generate({ timestamp: Date.now() + 30000 }),
-  });
-  assert.equal((await other('state')).data, null);
-  assert.equal((await local('state')).hasAdminPasskeys, false);
+  const policy = { current, passkeyMfa: 'verified' };
+  await other('passkeyMfa', policy, 400);
+  const stale = await assertion(3);
+  await other('passkeyMfa', { ...policy, code: otp.generate({ timestamp: Date.now() + 30000 }) });
+  assert.equal(latest().event, 'passkeyMfa');
+  assert.equal((await local('state')).data, null);
+  assert.equal((await local('state')).requiresPasskeyCode, false);
+  assert.equal((await local('state')).requiresAdminCode, true);
+  await other('adminSignInPasskey', stale, 403);
+  await local('login', { username, password: current, passkeyMfa: 'verified' }, 400);
+  const { challenge } = await local('adminSignInOptions');
+  await local('adminSignInPasskey', {
+    challenge, credential: sign(challenge, null, 3, process.env.ADMIN_ORIGIN, 1),
+  }, 403);
+  const valid = await local('adminSignInOptions');
+  await local('adminSignInPasskey', { challenge: valid.challenge, credential: sign(valid.challenge, null, 3) });
+  assert.equal(latest().method, 'Passkey');
+  await other('removeAdminPasskey', { id, current }, 400);
+  const pending = await assertion(4);
+  // Simulate the next fresh authenticator step without waiting for two real time windows.
+  const next = portal.store();
+  delete next.admin.last;
+  core.write('portal', next);
+  await other('removeAdminPasskey', { id, current, code: otp.generate() });
+  assert.equal((await local('state')).data, null);
+  assert.equal((await other('state')).hasAdminPasskeys, false);
   await other('adminSignInPasskey', pending, 403);
 
   const reset = async () => {

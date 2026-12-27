@@ -31,7 +31,7 @@ Choose which apps each person can reach and how long access lasts. Revoke a sing
 
 **An IP represents a connection.** Anyone sharing an authorized public address can reach the same sign-in page. Mobile networks, VPNs, shared carrier addresses and IPv6 can change who shares an IP. Keep application logins enabled. This project has no independent security audit.
 
-A [user passkey](docs/PORTALS.md#recover-a-remembered-browser-with-a-passkey) can restore a remembered browser after its cookie expires. The user still needs to knock. A separate [administrator passkey](docs/PORTALS.md#administrator-passkeys) lets you sign in on the LAN without typing a username or password. Authenticator MFA still applies when enabled.
+A [user passkey](docs/PORTALS.md#recover-a-remembered-browser-with-a-passkey) can restore a remembered browser after its cookie expires. The user still needs to knock. A separate [administrator passkey](docs/PORTALS.md#administrator-passkeys) lets you sign in on the LAN without typing a username or password. With authenticator MFA enabled, password sign-in always requires a code. Choose whether verified passkeys also need one under **Settings → Credentials → Authenticator**.
 
 ## Screenshots
 
@@ -90,7 +90,7 @@ Use this while Knocknock is running. It preserves the admin username, applicatio
 
 2. Copy the 64-character key from the private console. It expires after **10 minutes**. Generating another key replaces it. Keep the key out of URLs, logs, screenshots and support messages. Issuing a key alone does not change the password or sign anyone out.
 3. Open the LAN admin sign-in page in a private browser window. Expand **Recover administrator access**, paste the key, enter the new password twice (14–128 characters) and select **Reset password**.
-4. Sign in again with the existing username and new password. Use your authenticator if it was retained. If you cleared MFA, enroll it again immediately in **Settings → Authenticator**.
+4. Sign in again with the existing username and new password. Use your authenticator if it was retained. If you cleared MFA, enroll it again immediately in **Settings → Credentials → Authenticator**.
 
 A successful reset removes all administrator passkeys, invalidates all admin sessions, consumes the key and records the reset in **Audit**. The service stores a digest and expiry in `/data/admin-recovery.json`, never the plaintext key. If the key expires, run the command again. If you see no recovery form, verify your running image includes this feature.
 
@@ -102,7 +102,7 @@ Use this fallback for an older installation or if console recovery is unavailabl
 2. Back up or snapshot the **entire volume mounted at `/data`**. In TrueNAS, check the app’s storage configuration for the actual dataset or ixVolume. The Compose example uses `/mnt/POOL/knockknock/data` as a placeholder. Record your portal URL, device defaults and branding. Setup writes those settings again.
 3. With the app stopped, use a trusted local JSON editor on the mounted volume to set only the top-level `admin` value in `portal.json` to JSON `null`. Replace the whole admin object, leaving the key and surrounding fields intact. Preserve file ownership and permissions. **Do not delete `portal.json` or replace the volume.** If `setup.json` already exists, move it outside the volume into the private backup so a fresh key is generated.
 4. Start the same app with its original volume. In the container shell run `cat /data/setup.json`. For Compose, run `docker compose exec knock cat /data/setup.json`. Copy only the `key` value and keep it private.
-5. Open the LAN admin hostname, complete setup with the fresh key and a new password, then re-enroll MFA under **Settings → Authenticator**. Check the portal URL, device limits, theme and logo. Setup removes the key file on success.
+5. Open the LAN admin hostname, complete setup with the fresh key and a new password, then re-enroll MFA under **Settings → Credentials → Authenticator**. Check the portal URL, device limits, theme and logo. Setup removes the key file on success.
 6. Verify sign-in in a private browser window before closing your current session. Check your users and apps. If the portal fails to start or the data looks wrong, stop the app and restore the complete backup before retrying.
 
 ## Proxy and management health
