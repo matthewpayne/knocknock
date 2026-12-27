@@ -10,7 +10,9 @@ A successful request returns HTTP 200 with a JSON response like this example.
 {"expires":"2030-01-01T12:00:00.000Z","applications":["jellyfin"]}
 ```
 
-For 401, check the key. For 403, check the emergency pause and proxy trust. For 429, wait for the failure window to expire. For 503, check storage and Docker DNS. Keep keys out of URLs and logs.
+For 401, check the key and its linked account permissions. For 403, check the emergency pause, network rules and proxy trust. For 429, wait for the failure window to expire. For 503, check storage and Docker DNS. Keep keys out of URLs and logs.
+
+[Custom and Stealth responses](PORTALS.md#choose-how-the-knock-portal-responds-to-denied-visitors) apply to the public portal. They leave renewal and ForwardAuth status codes unchanged.
 
 ## Verify an application
 

@@ -32,6 +32,12 @@ In Settings you can change the setup values, update credentials, enroll optional
 
 At widths up to 800 pixels, open **Menu** beside the site name to switch sections, refresh, pause or resume access, or sign out. In **Settings**, tap the current subsection name to choose another. Select an item, tap outside or press Escape to close a menu. The pause warning stays visible while the menu is closed.
 
+These examples use fictional data.
+
+| Administrator sign-in | Open mobile menu |
+| :---: | :---: |
+| ![Password and passkey sign-in with a shared authenticator field](screenshots/admin-login.png) | ![Mobile navigation with refresh, pause and sign-out actions](screenshots/mobile-menu.png) |
+
 ### Administrator passkeys
 
 Enter your administrator name and password and press **Sign in**, or press **Sign in with a passkey** without filling in those two fields. Both methods share a single authenticator code field, shown only when MFA is enabled.
@@ -65,6 +71,23 @@ If the cookie expires or you clear site data, choose **Sign in with a passkey** 
 
 No migration or new settings are required. Back up the data volume before upgrading. For rollback, revoke passkeys first and redeploy the previous image. Older images cannot manage passkeys and may retain their records until a later upgrade. Use invitations to enroll again.
 
+## What survives a redeploy?
+
+With the same private data volume and hostnames, registered passkeys and unexpired remembered-browser cookies continue to work. Temporary grants keep their original expiry. Restarting the server clears administrator sessions, so sign in again on the management site.
+
+## Proxy and management health
+
+Open **Overview → Proxy and management health** from a workstation with a known LAN address. **Forwarded addresses** counts entries in the forwarded header. One entry is common with a single Traefik proxy. If the client IP shows your router (for example, 192.168.1.1), compare it with your workstation IP and the address Traefik receives. Hairpin NAT can replace the source address before Traefik sees it. The count alone cannot confirm that.
+
+Check authenticator MFA and registered administrator passkeys separately. The last-use time covers passkeys that are still registered.
+
+<details>
+<summary>View a health check from a LAN workstation</summary>
+
+![Proxy details, authenticator status and administrator passkey count](screenshots/health.png)
+
+</details>
+
 ## Check direct routing
 
 In TrueNAS Shell use these read-only commands.
@@ -95,11 +118,25 @@ Before upgrading, stop the container and back up the entire data volume. Startup
 
 If several LAN clients show the router address, compare **Overview → Proxy and management health** with the workstation IP and check Traefik's client address. Hairpin NAT with source translation can hide individual clients. Split DNS can route internal hostnames directly to the LAN address of Traefik while preserving the HTTPS hostname. Check that the same HTTPS port is reachable internally. Verify the portal and protected apps see the intended address after any routing change. Clients sharing an address can share a network grant. Avoid trusting extra forwarded headers to compensate.
 
+<details>
+<summary>View example audit events</summary>
+
+![Audit history with event details and client addresses](screenshots/audit.png)
+
+</details>
+
 ## Operator controls
 
 ### Choose how the Knock portal responds to denied visitors
 
-Open **Access → Knock portal responses** in the private admin portal. Expand the current default to change it or create a page. Existing installations start with **Standard**. Changing a response does not block or allow any address by itself.
+Open **Settings → Security → Knock portal responses** in the private admin portal. Expand the current default to change it or create a page. Existing installations start with **Standard**. Changing a response does not block or allow any address by itself.
+
+<details>
+<summary>Find the default response and saved pages in Security</summary>
+
+![Registration Secret, Knock portal responses and Audit & retention](screenshots/security.png)
+
+</details>
 
 | Choice | Result for a blocked visit to the portal home page |
 | --- | --- |
@@ -136,6 +173,13 @@ Expand **Access → How access works** for the protected application decision or
 
 **Access → Active allows and limits** lists effective permanent IPs and networks and unexpired grants by source, address, application and expiry. A grant can be blocked by a deny rule or emergency pause. Choose **Refresh** to reload current grants. Permanent entries and addresses covered by permanent networks are read-only here, including environment overrides.
 
+<details>
+<summary>Compare permanent and temporary entries</summary>
+
+![Active allows and limits with permanent, browser, API key and DNS entries](screenshots/grants.png)
+
+</details>
+
 **Revoke** affects only the selected source. A browser can knock again, an API key can renew, and a domain can restore an address at the next DNS refresh. Other addresses for that domain stay intact. For a lasting change, revoke the device or key, or edit the domain rule. Other sources may still grant access to the same IP. Existing connections can continue.
 
 In Users, Copy link retrieves a pending single-use invitation without changing its lifetime. Replace link invalidates the old one. Pre-upgrade links still work until redeemed or expired but cannot be copied. Keep /data/invitation.key private with your backups. It is used to reproduce new pending tokens. Replacing the key prevents copying outstanding links.
@@ -159,6 +203,8 @@ Your existing portal logo is separate from the browser icon. Under **Settings �
 On a phone, open the regular portal address and use the browser’s Add to Home Screen command. The manifest launches the portal root. Avoid bookmarking an invitation URL. Access still requires the server to be online.
 
 ## Public requests
+
+Open **Settings → Security → Registration Secret** to enable the request form and set the prompt and shared answer.
 
 When enabled, **Request access** appears on the regular portal for browsers without a remembered account. Stopping access keeps the enrollment and the form stays hidden. A hidden field filters simple form bots. One pending request per normalized email stays in the queue for 24 hours. Submitting again from the original IP returns its reference. A different IP receives a separate reference linked to the same queue item. Only the five latest additional references are retained. Review the original details and verify the requester separately before issuing an invitation. The shared answer, email and reference alone do not verify identity.
 

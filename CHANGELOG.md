@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Move default Knock portal responses and custom pages to Settings → Security. Keep individual rule overrides in Access and rename the request form section Registration Secret.
+- Show administrator passkey registration and last use alongside MFA status. Explain forwarded address counts and hairpin NAT.
+- Refresh the portal walkthrough and screenshots.
+
+## Merged into main through PR #17
+
+- **Portal responses (#17)** — Choose Standard, Stealth or named custom denial pages, override them per rule and optionally audit blocked visits. Group related settings under Appearance, Credentials and Security.
+- **Mobile administration (#16)** — Use menus for navigation and actions. Choose a saved passkey from administrator name autofill on supported browsers.
+- **Administration (#15)** — Sign in with administrator passkeys, review the access decision diagram, revoke individual grants and configure searchable SQLite audit history and retention.
+- **Browser recovery (#14)** — Restore a remembered browser with a passkey before renewing access.
+- **DNS and diagnostics (#12–13)** — Authorize changing addresses by domain, link automation keys to users and inspect access across applications.
+- **Stopping access (#10–11)** — End a network grant while keeping the browser enrolled, or forget the browser entirely.
+
+## Earlier changes
+
 - Show build information and check for published updates in the admin portal.
 - Add Fluent icon selection and transparent image previews.
 - Organize server code, portal assets, scripts, tests and documentation into folders.
