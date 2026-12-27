@@ -1,6 +1,6 @@
 # Developing Knocknock
 
-Use Node.js 22, npm and Git in a separate writable checkout. Docker with Compose is useful for image testing. Use a full Git history for version calculations. Do not point a development instance at a live data volume.
+Use a current Node.js 22 patch release with built-in `node:sqlite`, npm and Git in a separate writable checkout. Docker with Compose is useful for image testing. Use a full Git history for version calculations. Do not point a development instance at a live data volume.
 
 ## Run the tests
 
@@ -16,7 +16,7 @@ The suites run in separate Node processes. Test data directories are created rel
 | Run one suite | Covers |
 | --- | --- |
 | `node tests/app.test.js` | Configuration migration, forwarded addresses, subnet boundaries, key grants and lockout |
-| `node tests/portal.test.js` | Portal actions, assets, invitations, network policies, GeoIP fixtures, MFA and recovery |
+| `node tests/portal.test.js` | Portal actions, assets, invitations, network policies, GeoIP fixtures, passkeys, MFA, recovery, denial responses and audit retention |
 | `node tests/updates.test.js` | Release arithmetic, simulated registry responses, concurrent lookups and caching |
 
 For a UI change, also run `node --check public/js/ui.js` and `node --check public/js/icons.js`. Syntax checks do not exercise browser interactions.

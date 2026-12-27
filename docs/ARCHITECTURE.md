@@ -44,15 +44,22 @@ The diagram describes policy outcomes. Unexpected storage or configuration error
 - **Automation.** A successful [renewal POST](API.md) replaces the IP associated with one key digest. Other keys and portal users keep their own grants. Verification also checks the current key configuration, so a revoked key stops authorizing requests.
 - **Administration.** Setup creates the first account. Sign-in establishes an in-memory session. A successful [console recovery](../README.md#change-or-reset-administrator-credentials) changes the verifier, clears sessions and records an audit entry. Admin credentials do not confer a grant to an application.
 
+## Sign-in and portal responses
+
+A [public passkey](PORTALS.md#recover-a-remembered-browser-with-a-passkey) replaces the cookie for an existing browser slot. The next knock applies the user's normal return policy. An [administrator passkey](PORTALS.md#administrator-passkeys) replaces the password step on the management hostname. LAN restrictions and any configured authenticator requirement still apply.
+
+[denials.js](../src/denials.js) handles the public portal response after a denial. A rule can override the portal default. The [renewal and ForwardAuth endpoints](API.md) keep their own HTTP responses.
+
 ## Storage and process state
 
 | Private data under `/data` | Owner and lifecycle |
 | --- | --- |
 | `config.json`, `authorizations.json` | App configuration, automation key digests and temporary API grants. The engine retains grants in memory. |
-| `portal.json`, `invitation.key` | Portal accounts, device records, grants, requests, policies and the separate key used to reconstruct pending invitations. |
+| `portal.json`, `invitation.key` | Portal accounts, device records, passkey registrations, grants, requests, denial templates, DNS settings and cached answers, policies and the separate key used to reconstruct pending invitations. |
 | `audit.sqlite` | [audit.js](../src/audit.js) uses Node's built-in SQLite module for events and retention settings. It imports the old portal array before clearing that array. ForwardAuth never queries this database. |
 | `setup.json`, `admin-recovery.json` | Sensitive bootstrap key or temporary recovery metadata. Keep backups private. |
-| `blocks.json` | Address rules compiled into process-local matchers by the network module. |
+| `dns-history.json` | Address changes for configured domains. |
+| `blocks.json` | Address rules and response overrides compiled into process-local matchers by the network module. |
 | `geo-settings.json`, `GeoLite2-Country-CSV.zip` | Download configuration and local lookup data. [geo.js](../src/geo.js) validates replacements in a worker and switches readers after installation. |
 | `icons.json` | PNG variants for browser and home-screen icons. |
 

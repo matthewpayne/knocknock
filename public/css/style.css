@@ -740,6 +740,7 @@ dialog .row + h3, dialog p + h3 { margin-top: 20px; }
   color: #32455d;
 }
 .health-status.ok { background: #d5f5e5; color: #104e37; }
+.health-status.info { background: #dbeafe; color: #1e40af; }
 .health-status.review { background: #fff0cb; color: #724100; }
 
 /* Read-only network diagnostics */

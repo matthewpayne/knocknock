@@ -84,7 +84,7 @@ Keep console access available while testing. Confirm that the admin login loads 
 ## Traefik hardening checklist
 
 1. Keep port 9001 on the private proxy network. Limit the admin hostname to management addresses at the firewall and Traefik. Verify that neither the admin hostname nor direct application ports are available from the public Internet over IPv4 or IPv6.
-2. Confirm that KnockKnock sees the actual client address. Keep insecure forwarded header and proxy protocol trust disabled. Only trust explicitly configured upstream proxies. Confirm an unauthorized connection receives 403 before inviting users.
+2. Confirm that Knocknock sees the actual client address. Keep insecure forwarded header and proxy protocol trust disabled. Only trust explicitly configured upstream proxies. Confirm an unauthorized connection receives 403 before inviting users.
 3. Use valid HTTPS certificates and redirect ordinary HTTP to HTTPS at the edge. After verifying certificate renewal and every service on the hostname, consider HSTS. Start with a short lifetime. Leave subdomain coverage and preloading off unless you have audited their wider impact.
 4. Limit requests at the public portal router. Test with users sharing an address and tune the burst for normal page loads. Keep streaming routes and the private ForwardAuth endpoint separate.
 

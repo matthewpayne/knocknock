@@ -28,7 +28,7 @@ Keep real users intact when editing. Stop the app before manual edits. Environme
 | LOCKOUT_MINUTES | 1–1440 minute fixed window starting at the first failed attempt. Counters reset on restart. |
 | PERMANENT_IPS | Comma-separated IPv4 or IPv6 addresses and CIDRs. Replaces permanent_ips, including when empty. Matches bypass the knock for **every protected app**. |
 | TRUSTED_PROXY | Traefik container DNS name on the shared network. |
-| DATA_DIR | JSON directory. Defaults to /data. Mount it persistently. |
+| DATA_DIR | Private data directory. Mount /data persistently for JSON files, keys, audit.sqlite and other [service data](ARCHITECTURE.md#storage-and-process-state). |
 
 ## Permanent addresses and CIDR ranges
 

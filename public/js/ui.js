@@ -885,6 +885,8 @@ function managementPanel(d) {
   if (!h) return '';
   const badge = (text, kind = '') => '<span class="health-status ' + kind + '">' + esc(text) + '</span>';
   const count = h.forwardedCount;
+  const passkeyCount = d.adminPasskeys.length;
+  const lastUsed = Math.max(0, ...d.adminPasskeys.map(k => k.last || 0));
   const findings = h.warnings.map(w => row(w.range, w.message, badge('Review', 'review'))).join('');
   return section('Proxy and management health',
     blank('Current admin connection. Refresh to check the latest request.') +
@@ -895,13 +897,22 @@ function managementPanel(d) {
       findings ? badge('Review ranges', 'review') : badge('Private ranges', 'ok')) +
     findings +
     row('Forwarded addresses', count > 1
-      ? count + ' entries. Confirm the last address is the intended client. Extra entries can indicate another proxy.'
-      : count === 1 ? 'One address reported. Compare it with your workstation IP.' : 'No forwarded address reported.',
-      count === 1 ? badge('Single entry') : badge('Review', 'review')) +
+      ? count + ' addresses. Knocknock uses the last one (' + h.client + '). Check for another proxy.'
+      : count === 1 ? 'Traefik reported ' + h.client + '. One address is expected with a direct proxy.'
+        : 'No forwarded address reported.',
+      count === 1 ? badge('1 address', 'info') : badge('Review', 'review')) +
+    '<details><summary>Is this my device or my router?</summary>' +
+    blank('Compare Administrator IP with your device’s local IP. If it matches your router instead, hairpin NAT or another proxy may be hiding the device address. The address count alone cannot tell.') +
+    '</details>' +
     row('Management HTTPS', 'Protocol reported by the trusted proxy',
       h.https ? badge('HTTPS', 'ok') : badge('Unverified')) +
     row('Administrator MFA', d.mfa ? 'Authenticator enrolled' : 'Enable in Settings → Authenticator.',
       d.mfa ? badge('Enabled', 'ok') : badge('Off', 'review')) +
+    row('Administrator passkeys', passkeyCount
+      ? (lastUsed ? 'Last passkey sign-in · ' + when(lastUsed) : 'No passkey sign-ins yet.') +
+        ' Manage in Settings → Credentials.'
+      : 'Add a passkey in Settings → Credentials.',
+      passkeyCount ? badge(passkeyCount + ' registered', 'ok') : badge('None', 'review')) +
     row('External isolation', 'Check the firewall and admin router separately. This page cannot verify internet reachability.',
       badge('Not tested')));
 }
@@ -988,7 +999,7 @@ function denialSettings(d) {
   const policy = d.denials;
   return section('Knock portal responses',
     '<details class="user-group"><summary>Default · ' + responseChoices(d)[policy.response] +
-    ' · ' + policy.templates.length + ' custom pages</summary>' +
+    ' · ' + policy.templates.length + (policy.templates.length === 1 ? ' custom page' : ' custom pages') + '</summary>' +
     blank('Choose what visitors see when a network or country rule blocks the Knock portal. Standard and Stealth hide branding. Custom pages identify your site, even with a 404.') +
     form('denialSettings', select('Default response', 'response', policy.response, responseChoices(d)) +
       toggle('Audit blocked portal requests (rate limited)', 'audit', policy.audit), 'Save default') +
@@ -1330,7 +1341,7 @@ const auditTitles = {
   resume: 'Protected access resumed', access: 'Permanent allows or limits updated',
   invite: 'Invitation issued', cancel: 'Invitation canceled', copyInvite: 'Invitation link retrieved',
   approve: 'Access request approved', approveNew: 'Request approved and user created',
-  reject: 'Access request rejected', requestGate: 'Request form updated',
+  reject: 'Access request rejected', requestGate: 'Registration secret settings updated',
   user: 'User settings saved', deleteUser: 'User deleted', app: 'Application saved',
   deleteApp: 'Application deleted', key: 'API key issued', editKey: 'API key updated',
   revoke: 'API key revoked', domain: 'Domain rule saved', removeDomain: 'Domain rule removed',
@@ -1594,7 +1605,6 @@ function panel(d) {
             ),
         ) +
         domainsSection(d) +
-        denialSettings(d) +
         section('Deny · IPs and networks',
           blank('Enforced rules block matching traffic, including temporary grants. Permanent allows take priority unless Override is on. Monitoring shows matches in diagnostics without blocking.') +
           '<div class="actions">' + btn('Block IP or CIDR', 'newBlock', '', 'primary') +
@@ -1634,12 +1644,11 @@ function panel(d) {
           form('saveIcons', '<label>PNG, JPEG or WebP (512 px recommended)<input type="file" name="iconFile" accept="image/png,image/jpeg,image/webp" required></label>', 'Save icon') +
           '<details><summary>Reset icon</summary>' + btn('Restore default icon','defaultIcon') + '</details>',
         ),
-        'Security': section('Request form',
+        'Security': section('Registration Secret',
           form('requestGate', toggle('Accept requests, including unknown addresses', 'enabled', d.requestGate.enabled) +
             field('Challenge shown to visitors', 'prompt', d.requestGate.prompt || 'What is our shared word?') +
             field('Answer (blank keeps current answer)', 'answer', '', 'password', 'autocomplete="new-password"'),
-          'Save form')) + auditControls(d) +
-          blank('Configure blocked visitor responses in Access → Knock portal responses.'),
+          'Save form')) + denialSettings(d) + auditControls(d),
         'Network diagnostics': diagnosticForm(d),
         'DNS': dnsSettings(d.dns),
         'Country database': section('Country database · GeoLite2',row(g.build?'Database installed '+when(g.build):'No database installed',
