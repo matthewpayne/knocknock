@@ -1614,6 +1614,7 @@ async function handle(req, res, admin, ip, proxy) {
         admin: true,
         setup: !s.admin,
         hasAdminPasskeys: !!s.admin?.passkeys?.length,
+        requiresAdminCode: !!s.admin?.secret,
         pageTitle: s.brand.pageTitle,
         brand: auth ? undefined : {
           title: s.brand.title, pageTitle: s.brand.pageTitle, theme: s.brand.theme,

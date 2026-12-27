@@ -969,6 +969,8 @@ async function adminPasskeyTests(current) {
   await local('adminRegisterPasskey', registration);
   const state = await local('state');
   assert.equal(state.data.adminPasskeys[0].label, label);
+  assert.equal((await other('state')).requiresAdminCode, false);
+  assert.equal((await user('state')).requiresAdminCode, undefined);
   assert.ok(!JSON.stringify(state).includes(registration.credential.id));
   assert.equal((await other('state')).data, null);
   const first = await assertion(1);
@@ -983,6 +985,7 @@ async function adminPasskeyTests(current) {
   s.admin.secret = otp.secret.base32;
   core.write('portal', s);
   await other('adminSignInPasskey', await assertion(2), 400);
+  assert.equal((await other('state')).requiresAdminCode, true);
   const code = otp.generate();
   await other('adminSignInPasskey', { ...await assertion(2), code });
   const loginEvent = latest();
@@ -1017,6 +1020,7 @@ async function adminPasskeyTests(current) {
   await reset();
   await other('adminSignInPasskey', beforeRecovery, 403);
   assert.equal((await fresh('state')).hasAdminPasskeys, false);
+  assert.equal((await fresh('state')).requiresAdminCode, false);
 }
 // #endregion
 
