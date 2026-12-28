@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Collapse IoT details under owner-first headings. Queue DNS changes from Devices with automatic rollback on failed check-in (ESP32 firmware 0.5.0).
+
 - Schedule ESP32-C3 deep sleep from Knocknock Admin. Adjust check-in alerts and pending commands to the expected wake time. Default Automatic DNS to Cloudflare HTTPS fallback for new and legacy profiles without saved DNS preferences.
 
 - Show companion status, uptime and firmware under Devices. Queue Identify and Restart for the next authorized check-in.

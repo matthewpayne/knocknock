@@ -34,7 +34,12 @@ Firmware 0.4.0 appends the configured sleep hours (0, 1, 4, 6, 12 or 24).
 Zero means always connected. For these clients, forward the response header
 `X-Knock-Wake-Seconds` (also JSON `wakeSeconds`). An `interval-<hours>`
 command sets the schedule. The wake delay accounts for that change immediately.
-Keep this header and the `X-Knock-Command` response header intact at the proxy.
+Firmware 0.5.0 appends a DNS status after sleep hours. `ready` indicates support,
+`trial` marks a test request, and `saved` or `rollback` reports the outcome.
+The server can send `dns:<mode>:<primary>:<secondary>:<fallback>` to supporting
+clients. For example, `dns:auto:::cloudflare` selects DHCP with secure fallback.
+Only Custom accepts IPv4 server fields. Secure providers require fallback
+`off`. Test requests receive no commands. Keep the request header and the `X-Knock-Command` response header intact at the proxy.
 A valid bearer key and all normal access checks are still required. Invalid or
 missing telemetry gives an ordinary renewal without any command. Reported data
 is informational and grants no permissions.

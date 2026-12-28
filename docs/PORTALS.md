@@ -120,7 +120,9 @@ Use **Devices → Add IoT device** or **API keys → Add IoT device** to
 for each board. A linked key follows the associated user’s permissions.
 
 **Devices → IoT devices** shows the last successful check-in from firmware 0.3.1
-or later. Select **Refresh** for current data. Uptime, Wi-Fi signal, profile,
+or later. Cards start collapsed. Select the owner and device name (for example,
+**Alex · Kitchen**) to see details and controls. **Independent** identifies an
+unlinked device. Select **Refresh** for current data. Uptime, Wi-Fi signal, profile,
 firmware, DNS and storage are self-reported. Knocknock records the source IP and
 time. A check-in becomes overdue 10 minutes after its expected time. That can mean blocked access,
 a network outage or a powered-off board. Grant expiry is independent of this status.
@@ -137,6 +139,30 @@ after queuing or the next expected check-in, whichever is later. Choose **Cancel
 response once. Confirm a restart by checking uptime at the next check-in. A
 lost response is never retried automatically. Changing key permissions or revoking
 the grant invalidates the pending command. Firmware installation remains local.
+
+### Change DNS remotely
+
+Expand the device and choose **Change DNS** after firmware 0.5.0 has checked
+in. Choose Automatic, Cloudflare, Google or Custom. For Custom, enter a primary
+IPv4 resolver and optionally a secondary one. Automatic and Custom also let
+you choose a secure fallback. Select **Queue DNS test**.
+
+The next successful check-in delivers the change. The device starts with a
+fresh DNS cache and tests the candidate without secure fallback. Only an
+authenticated HTTPS 200 allows it to save the new settings. If the test
+fails, it reconnects with its previous settings. An IP-only API URL cannot
+test a hostname resolver. The device reports the outcome on its next contact.
+Refresh the card to check the result. A sent command alone does not confirm
+a change. If the device cannot reconnect, check USB logs or use local setup.
+
+### Find device logs
+
+Open **Audit** and search for the API key name. Look for DNS results,
+address changes and resumed check-ins. For every future successful check-in,
+select **Settings → Security → Audit & retention → Successful API renewals →
+Debug · every renewal**. This affects all keys and fills the log faster.
+Return to **Major events only** when finished. For failures before a request
+reaches Knocknock, use [USB diagnostics](../firmware/esp32/README.md#normal-operation-and-status).
 
 ## Reading the audit history
 
