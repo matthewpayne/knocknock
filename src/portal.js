@@ -530,10 +530,16 @@ function adminInfo(s, management) {
     ...domains.info(s),
     keys: c.users.map((k) => {
       const effective = domains.scopes(s,k);
-      const g = grants.find((x) => x.digest === k.digest && x.revision===k.revision &&
-        effective.length && x.until > Date.now());
+      const seen = grants.find(x => x.digest === k.digest && x.revision === k.revision);
+      const g = effective.length && seen?.until > Date.now() ? seen : undefined;
+      const command = k.command?.revision === k.revision ? k.command : undefined;
+      const companion = seen?.device && {
+        ...seen.device, boot:undefined, seenAt:seen.seenAt, nextAt:seen.nextAt, ip:seen.ip,
+        command: command && {action:command.action, until:command.until,
+          sentAt:seen.sentId === command.id ? seen.sentAt : undefined},
+      };
       return { name:k.name, apps:k.apps, uid:k.uid, inherit:k.inherit, effective,
-        owner:domains.owner(s,k), ip:g?.ip, until:g?.until };
+        owner:domains.owner(s,k), ip:g?.ip, until:g?.until, companion };
     }),
   };
 }
@@ -1154,10 +1160,35 @@ function adminAction(s, b, ip, session, key, res) {
       s.domains = s.domains.filter(d=>d.id!==b.id);
       break;
     }
+    case 'deviceCommand': {
+      const interval = typeof b.command === 'string' && /^interval-(0|1|4|6|12|24)$/.test(b.command);
+      check(interval || ['identify','restart','cancel'].includes(b.command), 'Unsupported device command');
+      const config = read('config');
+      const k = config.users.find(x => x.name === b.id);
+      check(k, 'Unknown device');
+      const grant = read('authorizations').find(g => g.digest === k.digest && g.revision === k.revision);
+      check(grant?.device, 'Wait for a device check-in');
+      check(!interval || grant.device.hours !== undefined, 'Update the device firmware first');
+      const pending = k.command && k.command.revision === k.revision &&
+        k.command.until > now && k.command.id !== grant.sentId;
+      if (b.command === 'cancel') {
+        check(pending, 'No command pending');
+        delete k.command;
+      } else {
+        check(!pending, 'Cancel the pending command first');
+        check(domains.scopes(s,k).length, 'Device permissions suspended');
+        k.command = {id:id(), action:b.command, revision:k.revision, until:Math.max(now, grant.nextAt || now) + 60 * minute};
+      }
+      write('config', validate(config));
+      subject = k.name;
+      audit.method = b.command;
+      break;
+    }
     case 'editKey': {
       const config = read('config');
       const k = config.users.find(k=>k.name===b.id);
       check(k,'Unknown key');
+      delete k.command;
       Object.assign(k,domains.permission(s,b),{revision:id()});
       write('config',validate(config));
       subject = k.name;
@@ -1566,6 +1597,7 @@ function auditAction(s, b, ip, key) {
     history.configure({
       limit: num(b.limit, 100, 50000), days: num(b.days, 1, 3650),
       pageSize: num(b.pageSize, 10, 200), failures: b.failures, renewals: b.renewals,
+      debugRenewals: b.renewals && b.debugRenewals === true,
     }, ip, s.admin.name);
     return {};
   }

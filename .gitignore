@@ -80,3 +80,5 @@
 !/firmware/esp32/src/main.cpp
 !/firmware/esp32/include/
 !/firmware/esp32/include/trust.h
+!/firmware/esp32/include/resolver.h
+!/firmware/esp32/include/vault.h

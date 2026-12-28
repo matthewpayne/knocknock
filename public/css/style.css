@@ -187,6 +187,10 @@ dialog,
 .actions {
   gap: 7px;
 }
+.key-actions {
+  gap: 12px;
+  margin-block: 12px;
+}
 .actions button {
   padding: 9px 11px;
 }
@@ -245,6 +249,13 @@ dialog {
   max-height: 90dvh;
   margin: auto;
 }
+.companion {
+  padding: 16px;
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.companion .actions { flex-wrap: wrap; margin-top: 12px; }
 dialog .device-qr {
   display: block;
   margin: 0 auto;

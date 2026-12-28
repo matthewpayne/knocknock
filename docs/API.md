@@ -25,6 +25,24 @@ For 401, check the key and its linked account permissions. For 403, check the em
 
 [Custom and Stealth responses](PORTALS.md#choose-how-the-knock-portal-responds-to-denied-visitors) apply to the public portal. They leave renewal and ForwardAuth status codes unchanged.
 
+## Companion check-ins
+
+Firmware 0.3.1 adds an optional `X-Knock-Device` request header. The semicolon-separated
+fields are protocol (`c3-v1`), firmware version, uptime in seconds, signal in dBm,
+Wi-Fi profile number, DNS mode, fallback provider, storage mode and a random boot ID.
+Firmware 0.4.0 appends the configured sleep hours (0, 1, 4, 6, 12 or 24).
+Zero means always connected. For these clients, forward the response header
+`X-Knock-Wake-Seconds` (also JSON `wakeSeconds`). An `interval-<hours>`
+command sets the schedule. The wake delay accounts for that change immediately.
+Keep this header and the `X-Knock-Command` response header intact at the proxy.
+A valid bearer key and all normal access checks are still required. Invalid or
+missing telemetry gives an ordinary renewal without any command. Reported data
+is informational and grants no permissions.
+
+A successful check-in may return `identify` or `restart` in the response header
+and JSON `command` field. The server binds commands to a single key revision
+and marks them sent before replying. See [IoT devices](PORTALS.md#iot-devices).
+
 ## Verify an application
 
 Traefik sends `GET /verify/jellyfin` to the private listener on port 9001. Substitute the configured application ID for other services. HTTP 204 allows the request through to the application. HTTP 403 denies it. Keep this listener private and require the application's own login.

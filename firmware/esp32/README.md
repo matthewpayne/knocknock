@@ -1,4 +1,4 @@
-# Knocknock ESP32 companion — 0.2.0
+# Knocknock ESP32 companion — 0.4.0
 
 A standalone companion for an ESP32-C3 SuperMini with 4 MB flash. Saves Wi-Fi and
 Knock settings in nonvolatile flash, reconnects after outages and renews the
@@ -83,13 +83,75 @@ The browser encrypts a versioned settings record with AES-GCM using a fresh
 USB pairing secret for this window. Only encrypted data goes to the QR renderer.
 Closing the window, restarting or saving invalidates the pairing secret. The open
 first-run network accepts only authenticated provisioning packets. Firmware upload
-requires an already configured board. Keep USB access private. Settings are stored
-in NVS without flash encryption. Do not share flash dumps or serial pairing replies.
+requires an already configured board. Keep USB access private. Do not share
+flash dumps or serial pairing replies.
+
+## DNS resolution
+
+Choose a resolver under **Add IoT device → DNS resolution**, or change it on
+the board's authenticated setup page without replacing the API key.
+
+| API hostname resolver | How it works |
+| --- | --- |
+| Automatic | Uses DHCP DNS first. New setups and profiles without DNS settings default to Cloudflare over HTTPS on failure. Saved choices, including Off, are preserved. |
+| Cloudflare | DNS over HTTPS via 1.1.1.1 or 1.0.0.1 |
+| Google | DNS over HTTPS via 8.8.8.8 or 8.8.4.4 |
+| Custom | One or two IPv4 servers using ordinary unencrypted DNS |
+
+Automatic and Custom can retry through one secure provider if local DNS,
+TCP or TLS fails before sending the POST. This shares the API hostname with
+the provider and can route traffic through your router's public address.
+The board verifies the original API hostname on both paths. An HTTP response
+including 401, 403 or 429 never triggers a retry. Secure lookup uses IPv4 A
+records. NTP still needs working network DNS to establish time before HTTPS.
+
+To test Automatic with Cloudflare for the current boot, send
+`KNOCK/1 TEST-CLOUDFLARE` followed by a newline at 115200 baud after the clock
+is ready. The test requires Automatic with fallback off. A successful lookup
+enables fallback in RAM. Restart to discard it. Save the setting explicitly
+on the setup page to keep it.
+
+## Protecting stored credentials
+
+An unprovisioned board reports **storage=plaintext** on serial. The setup transfer
+is encrypted, but someone able to read flash could recover the saved credentials.
+
+Hardware-backed protection requires a dedicated, read- and write-protected
+HMAC_UP key already provisioned on the ESP32-C3. With a dedicated key in KEY4,
+send `KNOCK/1 ENABLE-KEY4` followed by a newline over USB at 115200 baud
+during normal operation with saved settings. Check for `Migration verified`
+and then `storage=hardware-key` after reboot. Default builds recognize sealed
+KEY4 records automatically. After a full erase, enable protection again.
+For encryption from the first save or another slot, build with
+`KNOCK_HMAC_SLOT` set to the dedicated slot number.
+No setup page, remote command or firmware in this repository programs eFuses.
+Provisioning is irreversible and must be handled separately.
+
+The firmware derives a board-specific AES-256-GCM key through the hardware
+HMAC peripheral and authenticates the complete configuration before parsing.
+On upgrade it writes and verifies the encrypted record before removing the old
+NVS entry. If the key or record cannot be verified the device stops renewal.
+Always use the same slot for updates. Older builds cannot read sealed records.
+Deleting an NVS entry does not guarantee removal of previous flash contents.
+Rotate credentials previously stored in plaintext. This protects the settings
+record only. It does not enable full flash encryption or secure boot.
+
+## Check-in schedule
+
+Choose **Always connected** (default) or deep sleep every 1, 4, 6, 12 or 24 hours.
+In **Devices → IoT devices**, select **Queue schedule**. The next successful
+check-in delivers the change. The following report confirms the saved schedule.
+The server shortens sleep to leave 20 minutes before grant expiry. A 24-hour
+grant therefore permits up to 23 hours 40 minutes between check-ins.
+While asleep the board cannot detect IP changes or receive commands.
+Press RESET, release it and then hold BOOT for three seconds to enter setup.
+After an unsuccessful renewal or without a valid wake header, the board stays awake.
+Scheduled wakes preserve the boot identifier and approximate uptime across sleep.
 
 ## Normal operation and status
 
 - Tries the saved networks in order, moving on after 30 seconds offline. Renews immediately after startup once Wi-Fi and network time are ready, then
-  every **5 minutes**. Failures retry after **15 minutes**, except unavailable
+  every **5 minutes** when always connected. Failures retry after **15 minutes**, except unavailable
   network time, which retries after 30 seconds. API requests have bounded timeouts.
 - Requires DNS, outbound HTTPS and NTP (UDP 123). Uses `pool.ntp.org` and
   `time.cloudflare.com` to set time for TLS validation.
@@ -101,11 +163,27 @@ in NVS without flash encryption. Do not share flash dumps or serial pairing repl
   or last attempt failed; **fast blink** = setup mode. These represent the last
   result, not a live verification of server-side authorization. Some clones have
   different LED wiring; USB logs are authoritative.
-- Serial prints HTTP status only: 200 success; 401 invalid/revoked key; 403 policy
-  rejection/pause; 429 rate limit; 503 server problem. Negative values generally
-  indicate connectivity or TLS errors. Check Wi-Fi, time and the correct CA.
-- Knock's existing API audit records show successful renewals if enabled. This
-  release does not add a dedicated device management screen to the server.
+- Open the pioarduino Serial Monitor at 115200 baud. Status repeats every
+  10 seconds so you can attach after startup. Check the profile count, active
+  profile, radio power and disconnect reason. A connected board reports its
+  local IP, signal strength, clock readiness and last HTTP result.
+- A zero HTTP result means no completed renewal yet. A 200 indicates success,
+  401 an invalid or revoked key, 403 policy rejection or pause, 429 rate limiting
+  and 503 a service problem. Negative values generally indicate connectivity
+  or TLS errors. Check Wi-Fi, time and the correct CA. For a connection failure,
+  firmware reports the TLS error when available. Otherwise it checks DNS and
+  tests TCP reachability on the configured port without sending credentials.
+- If you see `TLS error -30592`, the remote endpoint sent a fatal TLS alert.
+  Check the public hostname and port, then compare the time of the attempt
+  with the reverse proxy's TLS logs. The pinned C3 build supports TLS 1.2.
+  A TLS 1.3-only listener cannot negotiate with this build. Check any client
+  certificate requirement as well. Keep server certificate validation enabled.
+  The bearer key is checked only after HTTPS connects.
+- Open **Devices → IoT devices** in Knocknock Admin to see the last reported
+  uptime, signal, profile number, firmware, DNS, storage and grant. Select
+  **Refresh** for the latest snapshot. **Identify** flashes the LED for 30 seconds.
+  **Restart** reboots the board. Commands expire one hour after queuing or the next expected check-in, whichever is later, and can be
+  cancelled before delivery. See [device management](../../docs/PORTALS.md#iot-devices).
 
 ## Change settings or update firmware
 
@@ -134,7 +212,8 @@ USB flashing is the recovery path.
 
 Build with `pio run` and verify the application fits the 1,966,080-byte OTA slot.
 Keep `WiFi.setTxPower(WIFI_POWER_8_5dBm)` immediately after `WiFi.softAP(...)`.
-This board needs that setting for its setup network to be visible.
+This board needs that setting for its setup network to be visible. Apply the
+same limit after the station driver starts, before joining a saved network.
 
 ## Hardware acceptance check
 

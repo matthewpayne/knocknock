@@ -723,9 +723,27 @@ function deviceEditor() {
     field('Device password and setup Wi-Fi password','devicePass','','password','required minlength="12" maxlength="63" autocomplete="new-password"') +
     blank('Use a unique device password. Keep your Knocknock administrator password separate.') +
     '<div id="networks">' + wifiFields(1) + '</div>' + btn('Add Wi-Fi network','addWifi') +
+    scheduleSelect(0) +
+    '<h3>DNS resolution</h3>' +
+    select('API hostname resolver', 'dnsMode', 'auto', {
+      auto: 'Automatic · DHCP', cloudflare: 'Cloudflare · 1.1.1.1 / 1.0.0.1 (HTTPS)',
+      google: 'Google · 8.8.8.8 / 8.8.4.4 (HTTPS)', custom: 'Custom · IPv4 servers',
+    }) +
+    '<div id="customDns" hidden>' +
+    field('Primary DNS', 'dns1', '', 'text', 'maxlength="15"') +
+    field('Secondary DNS (optional)', 'dns2', '', 'text', 'maxlength="15"') +
+    blank('Custom servers use standard DNS without encryption.') + '</div>' +
+    '<div id="secureRetry">' + select('Secure fallback on connection failure', 'dnsFallback', 'cloudflare', {
+      off: 'Off', cloudflare: 'Cloudflare over HTTPS', google: 'Google over HTTPS',
+    }) + blank('Sends the API hostname to the selected provider if local DNS or the HTTPS connection fails. No retry after an HTTP response.') + '</div>' +
     blank('Wi-Fi and device passwords stay in this browser until encrypted for the board.'), 'Send settings'));
   const f = dialog.querySelector('form');
   syncCredential(f);
+  f.elements.dnsMode.addEventListener('change', () => {
+    const mode = f.elements.dnsMode.value;
+    f.querySelector('#customDns').hidden = mode !== 'custom';
+    f.querySelector('#secureRetry').hidden = !['auto','custom'].includes(mode);
+  });
   f.elements.existing.addEventListener('input', () => {
     const reuse = !!f.elements.existing.value.trim();
     f.querySelector('#newDeviceKey').hidden = reuse;
@@ -836,6 +854,17 @@ async function provision(f, fd) {
   if (ssids.length > 4 || new Set(ssids).size !== ssids.length ||
       ssids.some((s,i) => !s || enc.encode(s).length > 32 || enc.encode(passwords[i]).length > 63))
     throw Error('Use distinct Wi-Fi names up to 32 bytes and passwords up to 63 bytes.');
+  const mode = fd.get('dnsMode');
+  const fallbackDns = ['auto','custom'].includes(mode) ? fd.get('dnsFallback') : 'off';
+  const primary = mode === 'custom' ? fd.get('dns1').trim() : '';
+  const secondary = mode === 'custom' ? fd.get('dns2').trim() : '';
+  const ipv4 = ip => ip.split('.').length === 4 && ip.split('.').every(part =>
+    /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255) &&
+    Number(ip.split('.')[0]) > 0 && Number(ip.split('.')[0]) < 224;
+  if (mode === 'custom' && (!ipv4(primary) || (secondary && !ipv4(secondary))))
+    throw Error('Enter a primary IPv4 DNS address and an optional secondary address.');
+  const dns = ['dns1',mode,primary,secondary,fallbackDns];
+  const sleep = fd.get('hours') === '0' ? [] : ['sleep1',fd.get('hours')];
   const apps = fd.getAll('apps'), uid = fd.get('uid'), inherit = fd.has('inherit');
   let token = fd.get('existing').trim();
   if (token && !/^[a-f0-9]{64}$/i.test(token)) throw Error('Check the 64 hexadecimal characters in your device key.');
@@ -848,6 +877,8 @@ async function provision(f, fd) {
     try {
       const ready = await exchange(link, 'KNOCK/1 HELLO', /^KNOCK\/1 READY [0-9a-f]{32}$/);
       if (ready !== 'KNOCK/1 READY ' + pair) throw Error('Setup session changed. Connect the device again.');
+      if (sleep.length) await exchange(link, 'KNOCK/1 SLEEP', /^KNOCK\/1 SLEEP1$/);
+      await exchange(link, 'KNOCK/1 DNS', /^KNOCK\/1 DNS1$/);
     } catch (error) {
       f.querySelector('#boardStatus').textContent = 'Disconnected';
       await releaseBoard();
@@ -863,7 +894,7 @@ async function provision(f, fd) {
     if (!token) throw Error('Key unavailable. Check the key list before retrying.');
   }
   try {
-    const fields = [url.href,token,username,password,ca,...ssids.flatMap((s,i) => [s,passwords[i]])];
+    const fields = [...sleep,...dns,url.href,token,username,password,ca,...ssids.flatMap((s,i) => [s,passwords[i]])];
     const bytes = enc.encode(fields.map(x => enc.encode(x).length + ':' + x).join(''));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const sealed = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, key, bytes);
@@ -954,6 +985,44 @@ function domainsSection(d) {
     btn('History','dnsHistory') + '</div>' +
     (d.domains.map(domainRow).join('') || blank('No domains configured.')));
 }
+const badge = (text, kind = '') => '<span class="health-status ' + kind + '">' + esc(text) + '</span>';
+function elapsed(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (!minutes) return Math.floor(seconds) + 's';
+  if (minutes < 60) return minutes + 'm';
+  const hours = Math.floor(minutes / 60);
+  return (hours >= 24 ? Math.floor(hours / 24) + 'd ' : '') + hours % 24 + 'h ' + minutes % 60 + 'm';
+}
+
+const schedules = {0:'Always connected · 5 minutes', 1:'Deep sleep · 1 hour', 4:'Deep sleep · 4 hours',
+  6:'Deep sleep · 6 hours', 12:'Deep sleep · 12 hours', 24:'Deep sleep · 24 hours'};
+function scheduleSelect(hours) {
+  return select('Check-in schedule', 'hours', String(hours), schedules);
+}
+
+function companionCard(key) {
+  const c = key.companion, command = c.command, now = Date.now();
+  const pending = command && !command.sentAt && command.until > now;
+  const overdue = now >= (c.nextAt ?? c.seenAt + 300000) + 600000;
+  const label = !key.effective.length ? 'Suspended' : overdue ? 'Overdue' : 'Recent check-in';
+  return '<article class="companion">' +
+    row(key.name + ' · ' + (key.owner || 'Independent'), 'Last check-in ' + when(c.seenAt) + ' · ' + c.ip,
+      badge(label, overdue || !key.effective.length ? 'review' : 'ok')) +
+    row('ESP32-C3 · firmware ' + c.firmware, 'Uptime at check-in ' + elapsed(c.uptime) +
+      ' · Wi-Fi ' + c.signal + ' dBm · Profile ' + c.profile) +
+    row('DNS · ' + c.dns, 'Secure fallback ' + c.fallback + ' · Settings ' +
+      (c.storage === 'hardware' ? 'encrypted with hardware key' : 'unencrypted')) +
+    row('Applications', (key.effective.join(', ') || 'None') +
+      (key.until ? ' · Grant expires ' + when(key.until) : ' · No active grant')) +
+    (c.hours !== undefined ? row(schedules[c.hours], 'Next check-in expected ' + when(c.nextAt)) +
+      (!pending && key.effective.length ? scheduleSelect(c.hours) + btn('Queue schedule','scheduleDevice',key.name) : '') : '') +
+    (command ? row('Command · ' + (command.action.startsWith('interval-') ? schedules[command.action.slice(9)] : command.action), command.sentAt ? 'Sent ' + when(command.sentAt) :
+      (pending ? 'Queued until ' : 'Expired ') + when(command.until)) : '') +
+    '<div class="actions">' + (pending ? btn('Cancel command','cancelDevice',key.name) :
+      key.effective.length ? btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
+      btn('Permissions','editKey',key.name) + '</div></article>';
+}
+
 function keyRow(x) {
   return row(x.name + ' · ' + (x.owner || 'Independent'),
     (x.effective.join(', ') || 'Suspended') + ' · ' + (x.ip ? x.ip + ' until ' + when(x.until) : 'Inactive'),
@@ -1112,7 +1181,7 @@ function appForm(a = {}) {
 function managementPanel(d) {
   const h = d.management;
   if (!h) return '';
-  const badge = (text, kind = '') => '<span class="health-status ' + kind + '">' + esc(text) + '</span>';
+
   const count = h.forwardedCount;
   const passkeyCount = d.adminPasskeys.length;
   const lastUsed = Math.max(0, ...d.adminPasskeys.map(k => k.last || 0));
@@ -1565,6 +1634,7 @@ const auditTitles = {
   enroll: 'Invitation accepted and network access granted',
   knock: 'Remembered browser authorized a network',
   apiRenew: 'API key authorized a network',
+  deviceCommand: 'Device command changed', commandSent: 'Device command sent',
   signInPasskey: 'Browser restored with a passkey · Knock still required',
   registerPasskey: 'Browser passkey created', removePasskey: 'Browser passkey removed',
   forget: 'Browser enrollment removed', disconnect: 'Browser network access stopped',
@@ -1596,6 +1666,8 @@ function auditRow(x) {
     x.method,
     x.passkey && 'Passkey ' + x.passkey,
     x.grantIp && x.grantIp !== x.ip && 'Grant IP ' + x.grantIp,
+    x.previousAt && 'Previous renewal ' + when(x.previousAt),
+    x.gapMs > 0 && 'Check-in gap ' + elapsed(x.gapMs / 1000),
     x.previousIp && x.previousIp !== x.ip && 'Previous IP ' + x.previousIp,
     x.until && (x.event === 'signInPasskey' ? 'Remembered until ' : 'Expires ') + when(x.until),
   ];
@@ -1623,7 +1695,9 @@ function auditControls(d) {
       number('Maximum events', 'limit', a.limit, 100, 50000),
       number('Retention days', 'days', a.days, 1, 3650),
       number('Events per page', 'pageSize', a.pageSize, 10, 200)) +
-      toggle('Record successful API renewals', 'renewals', a.renewals) +
+      select('Successful API renewals', 'renewalMode', !a.renewals ? 'off' : a.debugRenewals ? 'debug' : 'major', {
+        major:'Major events only', debug:'Debug · every renewal', off:'Off',
+      }) + blank('Major events include first access, address changes, expired grants, device restarts and check-ins resuming at least 10 minutes late.') +
       toggle('Record failed sign-ins and renewals', 'failures', a.failures), 'Save audit settings') +
     '<details><summary>Delete all retained events</summary>' +
       blank('Export any records you need first. Only a record of this action will remain.') +
@@ -1660,13 +1734,13 @@ function auditResults(result) {
 /** Quote all columns and neutralize spreadsheet formulas in user-controlled labels. */
 function auditCsv(rows) {
   const fields = ['at', 'event', 'outcome', 'who', 'actor', 'ip', 'device', 'method',
-    'passkey', 'grantIp', 'previousIp', 'until'];
+    'passkey', 'grantIp', 'previousIp', 'until', 'previousAt', 'gapMs'];
   const quote = value => {
     const text = String(value ?? '');
     return '"' + (/^\s*[=+@-]/.test(text) ? "'" : '') + text.replaceAll('"', '""') + '"';
   };
   return [fields.join(','), ...rows.map(x => fields.map(k =>
-    quote((k === 'at' || k === 'until') && x[k] ? new Date(x[k]).toISOString() : x[k])
+    quote((k === 'at' || k === 'until' || k === 'previousAt') && x[k] ? new Date(x[k]).toISOString() : x[k])
   ).join(','))].join('\r\n');
 }
 
@@ -1783,7 +1857,11 @@ function panel(d) {
             .join(''),
       );
     case 'Devices':
-      return section(
+      return section('IoT devices', btn('Add IoT device', 'newDevice') +
+        blank('Changes arrive at the next successful check-in. Sleeping devices wake at least 20 minutes before access expires. Overdue means 10 minutes late. Commands expire one hour after the expected check-in or one hour after queuing, whichever is later. Sent means issued at check-in, without confirmation from the board.') +
+        (d.keys.filter(k => k.companion).map(companionCard).join('') ||
+          blank('Devices appear after their first successful check-in with firmware 0.3.1 or later.'))) +
+        section(
         'Remembered browsers',
         d.devices
           .map((x) =>
@@ -1800,7 +1878,8 @@ function panel(d) {
         'Automation keys',
         blank('Keys can be independent or inherit a user’s permissions. Each key keeps its own address.') +
           '<label>API destination<input readonly value="' + esc(knockUrl()) + '"></label>' +
-          btn('New key', 'newKey', '', 'primary') + btn('Add IoT device', 'newDevice') + d.keys.map(keyRow).join(''),
+          '<div class="actions key-actions">' + btn('New key', 'newKey', '', 'primary') + btn('Add IoT device', 'newDevice') + '</div>' +
+          d.keys.map(keyRow).join(''),
       );
     case 'Access': {
       const p = d.countryPolicy || {};
@@ -2209,7 +2288,8 @@ document.addEventListener('submit', async (e) => {
       if ((b.limit < old.limit || b.days < old.days) &&
         !confirm('Lowering retention can permanently delete older events. Apply these limits?')) return;
       b.failures = fd.has('failures');
-      b.renewals = fd.has('renewals');
+      b.renewals = b.renewalMode !== 'off';
+      b.debugRenewals = b.renewalMode === 'debug';
     }
     for (const k of ['enabled', 'disable', 'newTab', 'resetPin']) b[k] = fd.has(k);
     b.apps = fd.getAll('apps');
@@ -2381,6 +2461,14 @@ document.addEventListener('click', async (e) => {
     if (op === 'editApp') return appForm(d.apps.find((a) => a.id === id));
     if (op === 'editUser') return userForm(d.users.find((u) => u.id === id));
     if (op === 'checkAddress') return diagnosticResults(id,await api('diagnose',{ip:id,app:'*'}));
+    if (['identifyDevice','restartDevice','cancelDevice','scheduleDevice'].includes(op)) {
+      const command = op === 'scheduleDevice' ? 'interval-' + button.closest('.companion').querySelector('select').value :
+        {identifyDevice:'identify',restartDevice:'restart',cancelDevice:'cancel'}[op];
+      if (command === 'restart' && !confirm('Restart ' + id + ' at its next successful check-in?')) return;
+      await api('deviceCommand', {id, command});
+      await refresh();
+      return notice(command === 'cancel' ? 'Command cancelled' : 'Queued for next check-in');
+    }
     if (op === 'newDevice') return deviceEditor();
     if (op === 'connectBoard') return await connectBoard(button.form);
     if (op === 'addWifi') {

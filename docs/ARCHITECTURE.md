@@ -54,7 +54,7 @@ A [public passkey](PORTALS.md#recover-a-remembered-browser-with-a-passkey) repla
 
 | Private data under `/data` | Owner and lifecycle |
 | --- | --- |
-| `config.json`, `authorizations.json` | App configuration, automation key digests and temporary API grants. The engine retains grants in memory. |
+| `config.json`, `authorizations.json` | App configuration, key digests, queued device commands and temporary API grants. The engine retains grants in memory. An expired grant cannot authorize access. The next successful renewal prunes expired observations for other keys after 30 days or when their key is gone. Last-seen metadata is independent of audit retention. |
 | `portal.json`, `invitation.key` | Portal accounts, device records, passkey registrations, grants, requests, denial templates, DNS settings and cached answers, policies and the separate key used to reconstruct pending invitations. |
 | `audit.sqlite` | [audit.js](../src/audit.js) uses Node's built-in SQLite module for events and retention settings. It imports the old portal array before clearing that array. ForwardAuth never queries this database. |
 | `setup.json`, `admin-recovery.json` | Sensitive bootstrap key or temporary recovery metadata. Keep backups private. |

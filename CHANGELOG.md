@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Schedule ESP32-C3 deep sleep from Knocknock Admin. Adjust check-in alerts and pending commands to the expected wake time. Default Automatic DNS to Cloudflare HTTPS fallback for new and legacy profiles without saved DNS preferences.
+
+- Show companion status, uptime and firmware under Devices. Queue Identify and Restart for the next authorized check-in.
+- Record major API renewal events by default. Add debug logging for every renewal and show the previous successful contact and elapsed time.
+- Add automatic, custom and DNS-over-HTTPS resolver choices, optional secure fallback and support for separately provisioned hardware-backed credential encryption.
+
 - Combine passkeys, password and authenticator settings under Credentials. Allow administrators to choose whether a verified passkey also requires an authenticator code. Existing MFA enrollments keep requiring it.
 
 - Move default Knock portal responses and custom pages to Settings → Security. Keep individual rule overrides in Access and rename the request form section Registration Secret.

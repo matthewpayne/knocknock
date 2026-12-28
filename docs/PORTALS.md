@@ -113,11 +113,44 @@ Compare the Docker addresses with Traefik's HTTP Services list. The two portal s
 - Check a protected route from a non-allowlisted IP before enrollment (403), after enrollment (application response) and after disconnect (403). Ensure no other keys authorize that address. Verify PowerShell renewal and confirm a browser renewal does not displace that key.
 - Keep an independent recovery path to TrueNAS. If an upgrade fails, revert to the previous image, original labels and pre-upgrade volume snapshot. This project has not undergone a production security audit.
 
+## IoT devices
+
+Use **Devices → Add IoT device** or **API keys → Add IoT device** to
+[configure the ESP32 companion](../firmware/esp32/README.md). Use a separate key
+for each board. A linked key follows the associated user’s permissions.
+
+**Devices → IoT devices** shows the last successful check-in from firmware 0.3.1
+or later. Select **Refresh** for current data. Uptime, Wi-Fi signal, profile,
+firmware, DNS and storage are self-reported. Knocknock records the source IP and
+time. A check-in becomes overdue 10 minutes after its expected time. That can mean blocked access,
+a network outage or a powered-off board. Grant expiry is independent of this status.
+
+On firmware 0.4.0 or newer, choose **Always connected** (five minutes) or deep
+sleep every 1, 4, 6, 12 or 24 hours. Select **Queue schedule** to change it at
+the next successful check-in. Refresh after the following check-in to confirm.
+The server schedules wake-up at least 20 minutes before grant expiry. An IP
+change while asleep must wait for the next check-in or a manual reset.
+
+**Identify** blinks the LED for 30 seconds. **Restart** reboots after the next
+successful check-in. Only one command can be queued at a time. It expires one hour
+after queuing or the next expected check-in, whichever is later. Choose **Cancel command** to withdraw it. Sent means the server issued the
+response once. Confirm a restart by checking uptime at the next check-in. A
+lost response is never retried automatically. Changing key permissions or revoking
+the grant invalidates the pending command. Firmware installation remains local.
+
 ## Reading the audit history
 
 **Audit** shows 50 events per page by default. **Overview → Recent activity** shows the newest six. New events can include the device label, sign-in method, administrator, previous address and expiry. A passkey recovery restores a browser, so look for the subsequent knock to see when it authorized a network. Earlier events retain only the fields originally recorded.
 
-In **Settings → Security → Audit & retention**, choose a maximum of 100–50,000 events, 1–3,650 days and 10–200 rows per page. The defaults retain the newest 10,000 events for up to 90 days. The first limit reached applies. Lowering either limit can delete events immediately. Recording successful API renewals and failed sign-ins is enabled by default. Failed events include the action and IP without submitted usernames or credentials. The history excludes individual ForwardAuth checks, rate-limited retries and requests rejected at the proxy boundary.
+In **Settings → Security → Audit & retention**, choose a maximum of 100–50,000 events, 1–3,650 days and 10–200 rows per page. The defaults retain the newest 10,000 events for up to 90 days. The first limit reached applies. Lowering either limit can delete events immediately. Failed sign-ins and major API events are enabled by default. Failed events include the action and IP without submitted usernames or credentials. The history excludes individual ForwardAuth checks, rate-limited retries and requests rejected at the proxy boundary.
+
+Under **Successful API renewals**, choose **Major events only** (default),
+**Debug · every renewal**, or **Off**. Previously disabled renewal logging stays
+off. Major events include first authorization, IP changes, renewed access after
+expiry, device restarts, firmware or schedule changes and a companion returning at
+least 10 minutes late. The check-in gap measures time since the last successful renewal.
+The log cannot establish exactly how long a device was offline. Failure logging
+is independent. The change affects future events only.
 
 Search by account, device, passkey or IP. Select an event type, authentication outcome or inclusive dates in your browser's timezone and choose **Apply filters**. **Export CSV** and **Export JSON** download all matching records across pages. CSV timestamps use UTC and JSON timestamps use epoch milliseconds. Keep exports private. Clearing history requires typing CLEAR and confirming with your administrator password and any enabled authenticator code. The clear action remains visible.
 

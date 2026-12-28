@@ -72,7 +72,48 @@ try {
   now+=21600000; assert.equal(verify(ip),403);
   assert.equal(knock(ip),200);assert.equal(knock(second),200);
   assert.equal(verify(ip),403);assert.equal(verify(second),204);
+  // Only a successful check-in can consume a pending device command.
+  const events = [];
+  const c3 = 'c3-v1;0.3.1;3600;-75;1;auto;off;plain;fedcba9876543210';
+  const checkIn = (addr, info = c3) => run(false,'POST','/api/v1/knock',
+    {authorization:'Bearer '+token, 'x-knock-device':info},addr);
+  run = engine(()=>now, undefined, undefined, (...args)=>events.push(args[3]));
+  checkIn(second);
+  now += 5 * 60000;
+  checkIn(second);
+  assert.equal(events.at(-1).routine, true);
+  now += 15 * 60000;
+  checkIn(ip);
+  assert.match(events.at(-1).method, /Check-ins resumed/);
+  assert.match(events.at(-1).method, /IP address changed/);
+  assert.equal(events.at(-1).gapMs, 900000);
+  assert.equal(events.at(-1).previousIp, second);
+  const queued = read('config');
+  const owner = queued.users.find(k=>k.name==='test');
+  owner.command = {action:'restart',revision:owner.revision,id:'sample',until:now+5000};
+  write('config',queued);
+  const paused = engine(()=>now,undefined,()=>({paused:true}));
+  assert.equal(paused(false,'POST','/api/v1/knock',{authorization:'Bearer '+token,'x-knock-device':c3},ip)[0],403);
+  assert.equal(checkIn(ip,'malformed')[1].command,undefined);
+  assert.equal(checkIn(ip)[1].command,'restart');
+  run = engine(()=>now);
+  assert.equal(checkIn(ip)[1].command,undefined);
+  run = engine(()=>now, undefined, undefined, (...args)=>events.push(args[3]));
+  const sleeping = c3 + ';4';
+  const wake = checkIn(ip,sleeping)[1].wakeSeconds;
+  assert.ok(wake > 900 && wake <= 14400);
+  now += wake * 1000;
+  checkIn(ip,sleeping);
+  assert.equal(events.at(-1).routine, true);
+  now += wake * 1000 + 600000;
+  checkIn(ip,sleeping);
+  assert.match(events.at(-1).method, /Check-ins resumed/);
+  owner.command.id = 'expired';
+  write('config',queued);
+  now += 6000;
+  assert.equal(checkIn(ip)[1].command,undefined);
   manage('revoke','test',[]); assert.equal(verify(second),403);
+  assert.equal(verify(ip),403);
   // Once the failed-attempt window expires, authentication can be tried again.
   for(let i=0;i<7;i++)assert.equal(knock(ip),i===6?429:401);
   now+=900000; assert.equal(knock(ip),401);

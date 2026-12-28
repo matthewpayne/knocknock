@@ -11,10 +11,13 @@
 #include <time.h>
 #include "trust.h"
 #include <memory>
+#include <atomic>
+#include "resolver.h"
+#include "vault.h"
 #include <mbedtls/base64.h>
 #include <mbedtls/gcm.h>
 
-constexpr char VERSION[] = "0.2.0";
+constexpr char VERSION[] = "0.4.0";
 constexpr int BUTTON = 9, LED = 8; // SuperMini: BOOT and active-low blue LED.
 constexpr uint32_t SETUP_MS = 600000, RENEW_MS = 300000, RETRY_MS = 900000;
 Preferences prefs;
@@ -24,7 +27,18 @@ String csrf;
 bool portal = false, rebootPending = false, uploadAllowed = false, uploadOk = false;
 uint32_t portalStart = 0, rebootAt = 0, nextRenew = 0, lastConnect = 0, heldAt = 0;
 int lastHttp = 0;
-bool renewed = false;
+bool renewed = false, testFallback = false;
+String connectionDetail, bootId;
+uint32_t identifyUntil = 0, sleepAt = 0, wakeAt = 0;
+RTC_DATA_ATTR char cycleId[17] = {};
+RTC_DATA_ATTR uint64_t uptimeBase = 0;
+
+bool validInterval(const String &value) {
+  return value == "0" || value == "1" || value == "4" || value == "6" || value == "12" || value == "24";
+}
+bool storageReady = false, badRecord = false, online = false, powerSet = false;
+std::atomic<unsigned> disconnectReason{0};
+uint32_t lastReport = 0;
 
 String randomSecret() {
   char value[33];
@@ -46,7 +60,9 @@ bool validEndpoint(const String &url) {
 }
 // Version 1: USB and QR share the same authenticated, length-prefixed UTF-8 record.
 struct Settings {
+  int hours = 0;
   String url, key, user, password, root, names[4], passwords[4];
+  Resolver dns;
   int count = 0;
 };
 Settings settings;
@@ -64,7 +80,7 @@ bool readField(const String &record, int &at, String &value) {
   return value.length() == length;
 }
 bool validSettings(const Settings &s) {
-  if (!validEndpoint(s.url) || s.key.length() != 64 || s.user.isEmpty() || s.user.length() > 32 ||
+  if (!s.dns.valid() || !validEndpoint(s.url) || s.key.length() != 64 || s.user.isEmpty() || s.user.length() > 32 ||
       s.password.length() < 12 || s.password.length() > 63 || s.root.length() > 4096 ||
       s.count < 1 || s.count > 4) return false;
   for (char c : s.key) if (!isxdigit((unsigned char)c)) return false;
@@ -81,6 +97,17 @@ bool validSettings(const Settings &s) {
 }
 bool decodeSettings(const String &record, Settings &s) {
   int at = 0;
+  if (record.startsWith("6:sleep1")) {
+    at = 8;
+    String hours;
+    if (!readField(record, at, hours) || !validInterval(hours)) return false;
+    s.hours = hours.toInt();
+  }
+  if (record.startsWith("4:dns1", at)) {
+    at += 6;
+    for (String *field : {&s.dns.mode, &s.dns.primary, &s.dns.secondary, &s.dns.fallback})
+      if (!readField(record, at, *field)) return false;
+  }
   for (String *field : {&s.url, &s.key, &s.user, &s.password, &s.root})
     if (!readField(record, at, *field)) return false;
   while (at < (int)record.length() && s.count < 4) {
@@ -89,27 +116,36 @@ bool decodeSettings(const String &record, Settings &s) {
   }
   return at == record.length() && validSettings(s);
 }
-bool saveSettings(const Settings &s) {
+bool saveSettings(const Settings &s, bool restart = true) {
   if (!validSettings(s) || rebootPending) return false;
   String record;
   auto append = [&](const String &v) { record += String(v.length()) + ":" + v; };
+  if (s.hours) { append("sleep1"); append(String(s.hours)); }
+  append("dns1"); append(s.dns.mode); append(s.dns.primary); append(s.dns.secondary); append(s.dns.fallback);
   for (const String *field : {&s.url, &s.key, &s.user, &s.password, &s.root}) append(*field);
   for (int i = 0; i < s.count; ++i) { append(s.names[i]); append(s.passwords[i]); }
   Settings check;
   if (!decodeSettings(record, check) || check.count != s.count) return false;
-  if (prefs.putBytes("config-v1", record.c_str(), record.length()) != record.length()) return false;
+  if (!vault::write(prefs, record)) return false;
   pairing = "";
-  restartSoon();
+  if (restart) restartSoon();
   return true;
 }
 void loadConfig() {
-  if (!prefs.isKey("config-v1")) return;
-  size_t n = prefs.getBytesLength("config-v1");
-  if (n && n < 6000) {
-    std::unique_ptr<char[]> buf(new char[n + 1]());
-    if (prefs.getBytes("config-v1", buf.get(), n) == n && decodeSettings(String(buf.get()), settings)) return;
+  const bool sealed = prefs.isKey(vault::sealed);
+  if (sealed && vault::slot < 0) vault::slot = 4;
+  if (!sealed && !prefs.isKey(vault::plain)) return;
+  String record;
+  if (!vault::read(prefs, record) || !decodeSettings(record, settings)) {
+    badRecord = true;
+  } else if (vault::slot >= 0 && prefs.isKey(vault::plain)) {
+    // Only an explicitly keyed build can migrate. Keep the original until verified.
+    badRecord = sealed ? !prefs.remove(vault::plain) : !vault::write(prefs, record);
   }
-  settings = Settings();
+  if (badRecord) {
+    storageReady = false;
+    settings = Settings();
+  }
 }
 
 // The random AES key is available only over physical USB during this setup window.
@@ -147,6 +183,8 @@ void serialSetup() {
     String cmd = serialLine;
     serialLine = "";
     if (cmd == "KNOCK/1 HELLO") Serial.println("KNOCK/1 READY " + pairing);
+    else if (cmd == "KNOCK/1 SLEEP") Serial.println("KNOCK/1 SLEEP1");
+    else if (cmd == "KNOCK/1 DNS") Serial.println("KNOCK/1 DNS1");
     else if (cmd == "KNOCK/1 BEGIN") { incoming = ""; Serial.println("KNOCK/1 ACK"); }
     else if (cmd.startsWith("KNOCK/1 DATA ") && incoming.length() + cmd.length() - 13 <= 8000) {
       incoming += cmd.substring(13);
@@ -220,11 +258,29 @@ void page() {
   if (!authenticated()) return;
   web.sendHeader("Cache-Control", "no-store");
   String html = F("<!doctype html><meta name='viewport' content='width=device-width'><title>Knock companion</title><style>body{font:16px system-ui;max-width:650px;margin:30px auto;padding:16px}input,textarea,button{box-sizing:border-box;width:100%;padding:10px;margin:6px 0 16px}textarea{height:180px}</style><h1>Knock companion</h1>");
+  html += vault::slot >= 0 ? "<p>Settings encrypted with the board hardware key.</p>" :
+    "<p>Settings stored without encryption. Hardware key not enabled.</p>";
   html += "<p>Firmware " + String(VERSION) + ". Wi-Fi: " + String(WiFi.status() == WL_CONNECTED ? "connected" : "disconnected") + ". Last renewal HTTP status: " + String(lastHttp) + ".</p>";
   html += "<p>Setup closes after 10 minutes. Saved passwords and keys are never displayed.</p><form method='post' action='/save'><input type='hidden' name='csrf' value='" + csrf + "'>";
   html += "<label>Primary Wi-Fi name (2.4 GHz)<input name='ssid' maxlength='32' required value='" + escapeHtml(settings.names[0]) + "'></label>";
   html += F("<label>Wi-Fi password (blank keeps saved password)<input type='password' name='wifi' maxlength='63' autocomplete='new-password'></label><label><input style='width:auto' type='checkbox' name='open' value='1'> Open Wi-Fi network (clear password)</label>");
   html += "<label>Knock API URL<input name='url' required value='" + escapeHtml(settings.url) + "' placeholder='https://knock.example.com/api/v1/knock'></label>";
+  auto option = [](String value, String label, const String &chosen) {
+    return "<option value='" + value + "'" + (value == chosen ? " selected>" : ">") + label + "</option>";
+  };
+  auto providers = [&](const String &v) {
+    return option("cloudflare", "Cloudflare HTTPS (1.1.1.1 / 1.0.0.1)", v) +
+      option("google", "Google HTTPS (8.8.8.8 / 8.8.4.4)", v);
+  };
+  const auto &d = settings.dns;
+  html += "<h2>DNS resolution</h2><label>API hostname resolver <select name='dnsMode'>" +
+    option("auto", "Automatic (DHCP)", d.mode) + providers(d.mode) +
+    option("custom", "Custom IPv4 (unencrypted)", d.mode) + "</select></label>";
+  html += "<label>Custom primary DNS<input name='dns1' value='" + escapeHtml(d.primary) + "'></label>";
+  html += "<label>Custom secondary DNS<input name='dns2' value='" + escapeHtml(d.secondary) + "'></label>";
+  html += "<label>Secure fallback for Automatic or Custom <select name='dnsFallback'>" +
+    option("off", "Off", d.fallback) + providers(d.fallback) + "</select></label>";
+  html += F("<p>Fallback shares the API hostname with this provider only after a connection failure.</p>");
   html += F("<label>Device API key (blank keeps saved key)<input type='password' name='key' maxlength='64' autocomplete='new-password'></label><label>Root CA certificate (PEM; blank uses saved certificate or ISRG Root X1)<textarea name='ca' maxlength='4096'></textarea></label><button>Save and restart</button></form>");
   // SECURITY: the upload endpoint exists only during a physical setup window.
   html += "<h2>Firmware update</h2><p>Upload firmware.bin built for this board. Settings are retained. Only install firmware you trust.</p><form method='post' enctype='multipart/form-data' action='/update?csrf=" + csrf + "'><input type='file' name='firmware' accept='.bin' required><button>Install firmware</button></form>";
@@ -234,7 +290,7 @@ void registerRoutes();
 void startPortal() {
   if (portal) return;
   pairing = randomSecret(); nextPart = 1; qrParts = ""; incoming = ""; serialLine = "";
-  portal = true; portalStart = millis(); csrf = randomSecret();
+  sleepAt = 0; portal = true; portalStart = millis(); csrf = randomSecret();
   WiFi.mode(WIFI_AP_STA);
   String name = "Knock-" + WiFi.macAddress().substring(12); name.replace(":", "");
   WiFi.softAP(name.c_str(), firstSetup ? nullptr : settings.password.c_str());
@@ -256,6 +312,10 @@ void registerRoutes() {
     Settings next = settings;
     next.names[0] = web.arg("ssid");
     next.url = web.arg("url"); next.url.trim();
+    next.dns.mode = web.arg("dnsMode");
+    next.dns.primary = next.dns.mode == "custom" ? web.arg("dns1") : String();
+    next.dns.secondary = next.dns.mode == "custom" ? web.arg("dns2") : String();
+    next.dns.fallback = Resolver::secure(next.dns.mode) ? "off" : web.arg("dnsFallback");
     if (web.hasArg("open")) next.passwords[0] = "";
     else if (!web.arg("wifi").isEmpty()) next.passwords[0] = web.arg("wifi");
     if (!web.arg("key").isEmpty()) next.key = web.arg("key");
@@ -284,23 +344,109 @@ void registerRoutes() {
   web.onNotFound([]() { web.sendHeader("Location", "http://192.168.4.1/"); web.send(302); });
 }
 
+// The USB monitor may open well after boot. Repeat status without revealing credentials.
+void reportStatus() {
+  lastReport = millis();
+  Serial.printf("[Knocknock %s] uptime=%lus profiles=%d ", VERSION, (unsigned long)(lastReport / 1000), settings.count);
+  if (badRecord) { Serial.println("Settings locked or invalid. Check the storage key and firmware."); return; }
+  if (!storageReady) { Serial.println("Storage unavailable"); return; }
+  Serial.print(vault::slot >= 0 ? "storage=hardware-key " : "storage=plaintext ");
+  if (portal) {
+    Serial.printf("Setup active, %lus remaining. Renewals paused.\n",
+      (unsigned long)((SETUP_MS - min(SETUP_MS, lastReport - portalStart)) / 1000));
+    return;
+  }
+  if (firstSetup) { Serial.println("No configuration. Hold BOOT for 3 seconds."); return; }
+  Serial.printf("interval=%dh ", settings.hours);
+  Serial.printf("DNS=%s fallback=%s ", settings.dns.mode.c_str(), testFallback ? "cloudflare(test)" : settings.dns.fallback.c_str());
+  Serial.printf("profile=%d TX=%s ", network + 1, powerSet ? "8.5dBm" : "unset");
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("Wi-Fi connected IP=%s signal=%ddBm time=%s lastHTTP=%d\n",
+      WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
+      time(nullptr) >= 1700000000 ? "ready" : "waiting", lastHttp);
+    if (!connectionDetail.isEmpty()) Serial.println(connectionDetail);
+  } else {
+    const unsigned reason = disconnectReason.load();
+    Serial.printf("Wi-Fi offline status=%d lastDisconnect=%u (%s)\n", (int)WiFi.status(), reason,
+      reason ? WiFi.STA.disconnectReasonName((wifi_err_reason_t)reason) : "none");
+  }
+}
+
 void connectNetwork() {
   lastConnect = millis();
+  online = false;
+  disconnectReason = 0;
+  // Wait for the station driver before applying the SuperMini radio setting.
+  powerSet = WiFi.STA.begin() && WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  Serial.printf("Joining Wi-Fi profile %d/%d\n", network + 1, settings.count);
   WiFi.begin(settings.names[network].c_str(), settings.passwords[network].c_str());
+  if (!powerSet) powerSet = WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  reportStatus();
 }
+// Reuse HTTPClient's parsed destination. A failed transport never gets a plaintext retry.
+class RenewalClient : public HTTPClient {
+public:
+  String diagnose(ApiTransport &tls) {
+    if (tls.failure.length()) return tls.failure;
+    char message[160] = {};
+    const int error = tls.lastError(message, sizeof(message));
+    if (error < -1) {
+      return String("TLS error ") + error + " " + message +
+        (settings.root.isEmpty() ? " (ISRG Root X1)" : " (custom CA)");
+    }
+    IPAddress address = tls.lastAddress;
+    // Connect only to the configured host and port. No application data is sent.
+    WiFiClient probe;
+    const bool reachable = probe.connect(address, _port, 3000);
+    probe.stop();
+    return String("DNS resolved, TCP port ") + _port +
+      (reachable ? " reachable. HTTPS connection failed." : " unreachable.");
+  }
+};
+
 void renew() {
   // SECURITY: never bypass certificate validation or follow redirects with the bearer key.
   if (time(nullptr) < 1700000000) { Serial.println("Waiting for network time before HTTPS"); nextRenew = millis() + 30000; return; }
-  WiFiClientSecure tls;
-  tls.setCACert(settings.root.isEmpty() ? DEFAULT_CA : settings.root.c_str());
+  Resolver active = settings.dns;
+  if (testFallback) active.fallback = "cloudflare";
+  ApiTransport tls(active, settings.root.isEmpty() ? DEFAULT_CA : settings.root.c_str());
   tls.setHandshakeTimeout(15);
-  HTTPClient http;
+  RenewalClient http;
+  connectionDetail = "";
   http.setConnectTimeout(10000); http.setTimeout(10000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-  if (!http.begin(tls, settings.url)) { nextRenew = millis() + RETRY_MS; return; }
+  if (!http.begin(tls, settings.url)) {
+    Serial.println("HTTPS initialization failed");
+    renewed = false; nextRenew = millis() + RETRY_MS; return;
+  }
+  // Report only bounded device data. Keep local addresses, SSIDs and credentials private.
+  const char *responseFields[] = {"X-Knock-Command", "X-Knock-Wake-Seconds"};
+  http.collectHeaders(responseFields, 2);
+  String info = String("c3-v1;") + VERSION + ";" + String(uptimeBase + esp_timer_get_time() / 1000000LL) +
+    ";" + String(WiFi.RSSI()) + ";" + String(network + 1) + ";" + active.mode + ";" +
+    active.fallback + ";" + (vault::slot >= 0 ? "hardware" : "plain") + ";" + bootId + ";" + String(settings.hours);
+  http.addHeader("X-Knock-Device", info);
   http.addHeader("Authorization", "Bearer " + settings.key);
   lastHttp = http.POST("");
   renewed = lastHttp == 200;
+  if (renewed) {
+    const String command = http.header("X-Knock-Command");
+    if (command == "identify") identifyUntil = millis() + 30000;
+    if (command == "restart") restartSoon();
+    if (command.startsWith("interval-") && validInterval(command.substring(9))) {
+      Settings next = settings;
+      next.hours = command.substring(9).toInt();
+      if (next.hours != settings.hours && saveSettings(next, false)) settings.hours = next.hours;
+    }
+    const String wake = http.header("X-Knock-Wake-Seconds");
+    long seconds = wake.toInt();
+    if (!portal && settings.hours && seconds >= 300 && seconds <= settings.hours * 3600 && String(seconds) == wake) {
+      wakeAt = millis() + seconds * 1000UL;
+      sleepAt = millis() + 20000;
+    }
+  }
+  if (lastHttp == HTTPC_ERROR_CONNECTION_REFUSED) connectionDetail = http.diagnose(tls);
+  else if (lastHttp < 0) connectionDetail = HTTPClient::errorToString(lastHttp);
   Serial.printf("Knock renewal HTTP status: %d\n", lastHttp);
   http.end();
   nextRenew = millis() + (renewed ? RENEW_MS : RETRY_MS);
@@ -309,9 +455,21 @@ void setup() {
   pinMode(BUTTON, INPUT_PULLUP); pinMode(LED, OUTPUT); digitalWrite(LED, HIGH);
   Serial.begin(115200); delay(1500);
   if (!prefs.begin("knock", false)) { Serial.println("Storage unavailable"); return; }
-  loadConfig();
-  firstSetup = settings.count == 0;
+  storageReady = true;
+  // Radio entropy must be available before generating an encryption nonce.
   WiFi.persistent(false); WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(false);
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER || !cycleId[0]) {
+    randomSecret().substring(0, 16).toCharArray(cycleId, sizeof(cycleId));
+    uptimeBase = 0;
+  }
+  bootId = cycleId;
+  loadConfig();
+  if (!storageReady) { reportStatus(); return; }
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    const unsigned reason = info.wifi_sta_disconnected.reason;
+    if (reason != WIFI_REASON_ASSOC_LEAVE) disconnectReason = reason;
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  firstSetup = settings.count == 0;
   Serial.printf("Knocknock companion %s, flash %lu bytes. Hold BOOT for 3 seconds for setup.\n",
     VERSION, (unsigned long)ESP.getFlashChipSize());
   if (firstSetup) startPortal();
@@ -321,6 +479,8 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   if (rebootPending && (int32_t)(now - rebootAt) >= 0) ESP.restart();
+  if (now - lastReport >= 10000) reportStatus();
+  if (!storageReady) { delay(50); return; }
   if (digitalRead(BUTTON) == LOW) {
     if (!heldAt) heldAt = now;
     if (now - heldAt >= 3000) startPortal();
@@ -334,9 +494,55 @@ void loop() {
     }
   }
   if (!portal && !firstSetup && !rebootPending) {
+    // An operator at the USB port can test DNS without sending a second authorization request.
+    // Keep the override in RAM, separate from the record saved by the local form.
+    for (int n = 0; n < 64 && Serial.available(); ++n) {
+      char c = Serial.read();
+      if (c == '\r') continue;
+      if (c != '\n') {
+        if (serialLine.length() < 64) serialLine += c;
+        continue;
+      }
+      // Physical USB opt-in only. The firmware never burns a key.
+      if (serialLine == "KNOCK/1 ENABLE-KEY4" && vault::slot < 0 && prefs.isKey(vault::plain) &&
+          !prefs.isKey(vault::sealed)) {
+        vault::slot = 4;
+        bool ok = saveSettings(settings);
+        Serial.println(ok ? "Migration verified" : "Migration failed");
+        restartSoon();
+      }
+      if (serialLine == "KNOCK/1 TEST-CLOUDFLARE" && !testFallback &&
+          settings.dns.mode == "auto" && settings.dns.fallback == "off" &&
+          WiFi.status() == WL_CONNECTED && time(nullptr) >= 1700000000) {
+        IPAddress result;
+        String host = settings.url.substring(8, settings.url.indexOf('/', 8));
+        if (host.indexOf(':') > 0) host.remove(host.indexOf(':'));
+        bool ok = secureLookup("cloudflare", host.c_str(), result);
+        Serial.println(ok ? "Cloudflare HTTPS test resolved " + result.toString() : "Cloudflare HTTPS test failed");
+        if (ok) {
+          testFallback = true;
+          Serial.println("Cloudflare fallback test active for this boot only");
+          if (lastHttp == HTTPC_ERROR_CONNECTION_REFUSED) nextRenew = millis();
+        }
+      }
+      serialLine = "";
+    }
+    if (rebootPending) return;
+    if (sleepAt && !heldAt && !identifyUntil && (int32_t)(millis() - sleepAt) >= 0) {
+      sleepAt = 0;
+      int32_t remaining = wakeAt - millis();
+      if (remaining > 0 && esp_sleep_enable_timer_wakeup(uint64_t(remaining) * 1000ULL) == ESP_OK) {
+        uptimeBase += (esp_timer_get_time() / 1000LL + remaining) / 1000LL;
+        digitalWrite(LED, HIGH);
+        WiFi.mode(WIFI_OFF);
+        esp_deep_sleep_start();
+      }
+    }
     if (WiFi.status() == WL_CONNECTED) {
+      if (!online) { online = true; reportStatus(); }
       if ((int32_t)(now - nextRenew) >= 0) renew();
     } else {
+      if (online) { online = false; reportStatus(); }
       renewed = false;
       if (millis() - lastConnect >= 30000) {
         network = (network + 1) % settings.count;
@@ -346,6 +552,10 @@ void loop() {
     }
   }
   bool on = portal ? ((now / 250) % 2 == 0) : (renewed ? true : ((now / 1000) % 2 == 0));
+  if (identifyUntil && !portal) {
+    if ((int32_t)(millis() - identifyUntil) >= 0) identifyUntil = 0;
+    else on = (millis() / 100) % 2 == 0;
+  }
   digitalWrite(LED, on ? LOW : HIGH);
   delay(5);
 }
