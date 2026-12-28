@@ -1729,6 +1729,18 @@ async function handle(req, res, admin, ip, proxy) {
       log(store(),'geoUpdate',ip);
       return reply(res,{});
     }
+    if (b.action === 'deviceQr') {
+      check(auth, 'Sign in again', 401);
+      // Only encrypted bytes reach this renderer. Keep each QR small enough for phone cameras.
+      check(typeof b.payload === 'string' && /^[A-Za-z0-9_-]{160,8000}$/.test(b.payload));
+      const parts = b.payload.match(/.{1,1100}/g);
+      const images = [];
+      for (const [index, part] of parts.entries()) {
+        const link = 'http://knock.lan/pair#v1.' + (index + 1) + '.' + parts.length + '.' + part;
+        images.push(await QR.toDataURL(link, { scale: 5, margin: 4 }));
+      }
+      return reply(res, { images });
+    }
     if (b.action === 'iconCatalog') {
       check(auth, 'Sign in again', 401);
       return reply(res, { names: [...fluent].sort() });
