@@ -296,6 +296,8 @@ function modal(title, html) {
   if (!dialog.open) dialog.showModal();
 }
 dialog.addEventListener('close', () => {
+  // A queued close event can arrive after the next result has already opened.
+  if (dialog.open) return;
   dialog.classList.remove('preview');
   dialog.replaceChildren();
 });
@@ -669,6 +671,16 @@ function syncCredential(f) {
   }
   if (f.elements.never) f.elements.expires.disabled = f.elements.never.checked;
 }
+function knockUrl() {
+  return new URL('/api/v1/knock', current.origin || current.data.url).href;
+}
+
+function keyResult(token, url = knockUrl()) {
+  return '<label>API destination<input readonly value="' + esc(url) + '"></label>' +
+    '<label>Bearer key · shown once<textarea readonly rows="3">' + esc(token) + '</textarea></label>' +
+    btn('Copy key', 'copyNow');
+}
+
 function keyEditor(item={}) {
   if (!current.data.apps.length) return modal('Create an application first',btn('Add application','editApp'));
   modal(item.name ? 'Edit key · ' + item.name : 'New automation key',
@@ -678,6 +690,210 @@ function keyEditor(item={}) {
       item.name ? 'Save permissions' : 'Generate key', item.name));
   syncCredential(dialog.querySelector('form'));
 }
+// #region Companion provisioning
+function wifiFields(index) {
+  return '<fieldset><legend>2.4 GHz network ' + index + '</legend>' +
+    field('Wi-Fi name', 'ssid', '', 'text', 'required maxlength="32" autocomplete="off"') +
+    field('Wi-Fi password', 'wifi', '', 'password', 'required minlength="8" maxlength="63" autocomplete="new-password"') +
+    (index > 1 ? btn('Remove network', 'removeWifi') : '') + '</fieldset>';
+}
+
+function deviceEditor() {
+  if (!current.data.apps.length) return modal('Create an application first', btn('Add application','editApp'));
+  modal('Add IoT device', form('provision',
+    blank('Use a USB data cable and close Serial Monitor. For an existing device, hold BOOT for three seconds first.') +
+    (navigator.serial ? btn('Connect device', 'connectBoard') + toggle('Show all ports', 'allPorts', false)
+      : blank('For USB, use desktop Chrome or Edge over HTTPS. For QR, enter the pairing code from Serial Monitor.')) +
+    '<p id="boardStatus" role="status"></p>' +
+    select('Transfer', 'transport', navigator.serial ? 'usb' : 'qr',
+      {usb:'Send over USB', qr:'Scan encrypted QR with a phone'}) +
+    '<details><summary>Manual QR pairing</summary>' +
+    field('Pairing code from USB serial', 'pair', '', 'password', 'autocomplete="off" maxlength="32"') + '</details>' +
+    '<h3>Device access</h3>' +
+    '<div id="newDeviceKey">' +
+    field('Device name and API key name','name','','text','required pattern="[a-zA-Z0-9_\\-]{1,48}" maxlength="48"') +
+    credentialFields({}) + '</div>' +
+    field('API destination','endpoint',knockUrl(),'url','required maxlength="256"') +
+    blank('A new key is issued for this device. To reuse a dedicated key, enter it below. Existing permissions stay unchanged.') +
+    '<details><summary>Existing key or custom root certificate</summary>' +
+    field('Existing bearer key','existing','','password','autocomplete="off" maxlength="64"') +
+    '<label>Root CA in PEM format (blank uses ISRG Root X1)<textarea name="ca" rows="4" maxlength="4096"></textarea></label></details>' +
+    '<h3>Local device login</h3>' +
+    field('Device username','deviceUser','knock','text','required maxlength="32" autocomplete="off"') +
+    field('Device password and setup Wi-Fi password','devicePass','','password','required minlength="12" maxlength="63" autocomplete="new-password"') +
+    blank('Use a unique device password. Keep your Knocknock administrator password separate.') +
+    '<div id="networks">' + wifiFields(1) + '</div>' + btn('Add Wi-Fi network','addWifi') +
+    blank('Wi-Fi and device passwords stay in this browser until encrypted for the board.'), 'Send settings'));
+  const f = dialog.querySelector('form');
+  syncCredential(f);
+  f.elements.existing.addEventListener('input', () => {
+    const reuse = !!f.elements.existing.value.trim();
+    f.querySelector('#newDeviceKey').hidden = reuse;
+    f.elements.namedItem('name').disabled = reuse;
+  });
+  f.elements.transport.addEventListener('change', () => {
+    f.querySelector('.primary').textContent = f.elements.transport.value === 'usb' ? 'Send settings' : 'Generate QR';
+  });
+  f.elements.transport.dispatchEvent(new Event('change'));
+  if (navigator.serial) navigator.serial.getPorts().then(ports => {
+    const count = ports.filter(isCompanionPort).length;
+    const status = dialog.querySelector('#boardStatus');
+    if (status && count && !deviceLink) status.textContent = count + ' previously approved Espressif port(s) detected.';
+  }).catch(() => {});
+}
+
+const c3Filter = { usbVendorId: 0x303a, usbProductId: 0x1001 };
+function isCompanionPort(port) {
+  const info = port.getInfo();
+  return info.usbVendorId === c3Filter.usbVendorId && info.usbProductId === c3Filter.usbProductId;
+}
+
+let deviceLink;
+async function releaseBoard() {
+  const link = deviceLink;
+  deviceLink = null;
+  if (!link) return;
+  if (link.onDisconnect) link.port.removeEventListener('disconnect', link.onDisconnect);
+  try { await link.reader.cancel(); } catch {}
+  link.reader.releaseLock();
+  link.writer.releaseLock();
+  await link.port.close().catch(() => {});
+}
+dialog.addEventListener('close', () => { if (!dialog.open) void releaseBoard(); });
+
+/** Read only the versioned setup protocol. Ignore boot messages and never log serial data. */
+async function exchange(link, command, expected) {
+  const timeout = setTimeout(() => link.reader.cancel().catch(() => {}), 8000);
+  try {
+    await link.writer.write(new TextEncoder().encode(command + '\n'));
+    let pending = '';
+    while (link === deviceLink) {
+      const { value, done } = await link.reader.read();
+      if (done) break;
+      const lines = (pending + new TextDecoder().decode(value)).split('\n');
+      pending = lines.pop().slice(-256);
+      for (const line of lines) {
+        if (line.trim() === 'KNOCK/1 ERROR') throw Error('Device rejected settings. Check the setup window and reconnect.');
+        if (expected.test(line.trim())) return line.trim();
+      }
+    }
+    throw Error('No reply from Knocknock. Check the firmware, close Serial Monitor and reconnect during setup.');
+  } finally { clearTimeout(timeout); }
+}
+
+async function connectBoard(f) {
+  const status = f.querySelector('#boardStatus');
+  status.textContent = 'Choose the companion port…';
+  let port;
+  try {
+    port = await navigator.serial.requestPort(f.elements.allPorts.checked ? {} : { filters: [c3Filter] });
+  } catch (error) {
+    status.textContent = deviceLink ? 'Still connected to the previous board.' : 'No port selected.';
+    if (error.name === 'NotFoundError') return;
+    throw error;
+  }
+  await releaseBoard();
+  try { await port.open({ baudRate: 115200 }); }
+  catch { status.textContent = 'Disconnected'; throw Error('Cannot open port. Close Serial Monitor and retry.'); }
+  if (!f.isConnected) return port.close();
+  deviceLink = { port, reader: port.readable.getReader(), writer: port.writable.getWriter() };
+  try {
+    const reply = await exchange(deviceLink, 'KNOCK/1 HELLO', /^KNOCK\/1 READY [0-9a-f]{32}$/);
+    deviceLink.pair = reply.split(' ')[2];
+    deviceLink.onDisconnect = () => {
+      if (deviceLink?.port === port) {
+        status.textContent = 'Device disconnected. Connect again.';
+        void releaseBoard();
+      }
+    };
+    port.addEventListener('disconnect', deviceLink.onDisconnect, {once:true});
+    status.textContent = 'Connected · Knocknock companion v1';
+  } catch (err) {
+    status.textContent = 'Disconnected';
+    await releaseBoard();
+    throw err;
+  }
+}
+
+/** Lengths count UTF-8 bytes, matching the ESP32 record. Never post the whole form to the portal. */
+async function provision(f, fd) {
+  const usb = fd.get('transport') === 'usb';
+  const pair = deviceLink?.pair || fd.get('pair').trim();
+  if ((usb && !deviceLink?.pair) || !/^[a-f0-9]{32}$/i.test(pair))
+    throw Error('Connect the board first, or choose QR and paste the current pairing code.');
+  const url = new URL(fd.get('endpoint'));
+  if (url.protocol !== 'https:' || url.pathname !== '/api/v1/knock' || url.search || url.hash ||
+      url.username || url.password || url.href.length > 256 || url.href !== fd.get('endpoint'))
+    throw Error('Use an HTTPS URL ending in /api/v1/knock.');
+  const username = fd.get('deviceUser'), password = fd.get('devicePass'), ca = fd.get('ca').trim();
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(username) || !/^[ -~]{12,63}$/.test(password))
+    throw Error('Use letters, digits, underscores or hyphens for the username and 12–63 printable ASCII characters for the device password.');
+  if (ca.length > 4096) throw Error('Root certificate must be at most 4096 bytes.');
+  if (ca && !/^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----$/.test(ca))
+    throw Error('Paste a single public PEM root certificate or leave it blank.');
+  const enc = new TextEncoder();
+  const ssids = fd.getAll('ssid'), passwords = fd.getAll('wifi');
+  if (ssids.length > 4 || new Set(ssids).size !== ssids.length ||
+      ssids.some((s,i) => !s || enc.encode(s).length > 32 || enc.encode(passwords[i]).length > 63))
+    throw Error('Use distinct Wi-Fi names up to 32 bytes and passwords up to 63 bytes.');
+  const apps = fd.getAll('apps'), uid = fd.get('uid'), inherit = fd.has('inherit');
+  let token = fd.get('existing').trim();
+  if (token && !/^[a-f0-9]{64}$/i.test(token)) throw Error('Check the 64 hexadecimal characters in your device key.');
+  if (!token && !apps.length && !(uid && inherit)) throw Error('Choose an application or inherit user permissions.');
+  if (url.origin !== new URL(knockUrl()).origin &&
+      !confirm('This device will send its bearer key to ' + url.origin + '. Trust this destination?')) return;
+  // The ten-minute setup window can end while the operator is entering Wi-Fi details.
+  if (deviceLink?.pair) {
+    const link = deviceLink;
+    try {
+      const ready = await exchange(link, 'KNOCK/1 HELLO', /^KNOCK\/1 READY [0-9a-f]{32}$/);
+      if (ready !== 'KNOCK/1 READY ' + pair) throw Error('Setup session changed. Connect the device again.');
+    } catch (error) {
+      f.querySelector('#boardStatus').textContent = 'Disconnected';
+      await releaseBoard();
+      throw error;
+    }
+  }
+  const key = await crypto.subtle.importKey('raw', Uint8Array.from(pair.match(/../g), x => parseInt(x,16)), 'AES-GCM', false, ['encrypt']);
+  if (!f.isConnected) return;
+  const issued = !token;
+  if (issued) {
+    const result = await api('key', { name: fd.get('name'), uid, inherit, apps });
+    token = result.token;
+    if (!token) throw Error('Key unavailable. Check the key list before retrying.');
+  }
+  try {
+    const fields = [url.href,token,username,password,ca,...ssids.flatMap((s,i) => [s,passwords[i]])];
+    const bytes = enc.encode(fields.map(x => enc.encode(x).length + ':' + x).join(''));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, key, bytes);
+    const payload = btoa(String.fromCharCode(...iv,...new Uint8Array(sealed)))
+      .replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+    let html;
+    if (usb) {
+      const link = deviceLink;
+      if (!link || link.pair !== pair) throw Error('Device disconnected.');
+      await exchange(link, 'KNOCK/1 BEGIN', /^KNOCK\/1 ACK$/);
+      for (const chunk of payload.match(/.{1,128}/g))
+        await exchange(link, 'KNOCK/1 DATA ' + chunk, /^KNOCK\/1 ACK$/);
+      await exchange(link, 'KNOCK/1 SAVE', /^KNOCK\/1 SAVED$/);
+      html = blank('Settings saved. The board will restart. Check Audit for a successful renewal.');
+    } else {
+      const {images} = await api('deviceQr', {payload});
+      html = blank('Keep the board powered. Join its Knock-XXXX Wi-Fi and stay connected without internet. Scan in order with the phone camera. Wait for each confirmation. The last scan saves and restarts.') +
+        images.map((src,i) => '<h3>Scan ' + (i+1) + ' of ' + images.length + '</h3><img class="device-qr" width="420" alt="Encrypted setup QR" src="' + esc(src) + '">').join('') +
+        '<details><summary>Camera or DNS problems?</summary>' + blank('Open http://192.168.4.1/pair on the setup network and paste this encrypted transfer.') +
+        '<textarea readonly>' + payload + '</textarea></details>';
+    }
+    modal(usb ? 'Device configured' : 'Pair device', html + (issued ? '<details><summary>View key once</summary>' + keyResult(token,url.href) + '</details>' : ''));
+  } catch (error) {
+    modal('Transfer incomplete', blank(error.message) +
+      (issued ? blank('The key was created. Copy it for a retry or revoke it before creating another.') + keyResult(token,url.href) : ''));
+  } finally { await releaseBoard(); }
+  await refresh().catch(() => notice('Refresh the key list when ready.'));
+}
+// #endregion
+
 function domainEditor(d={}) {
   const date = new Date(d.expires || Date.now()+90*86400000);
   const local = new Date(date.getTime() - date.getTimezoneOffset()*60000).toISOString().slice(0,16);
@@ -1583,7 +1799,8 @@ function panel(d) {
       return section(
         'Automation keys',
         blank('Keys can be independent or inherit a user’s permissions. Each key keeps its own address.') +
-          btn('New key', 'newKey', '', 'primary') + d.keys.map(keyRow).join(''),
+          '<label>API destination<input readonly value="' + esc(knockUrl()) + '"></label>' +
+          btn('New key', 'newKey', '', 'primary') + btn('Add IoT device', 'newDevice') + d.keys.map(keyRow).join(''),
       );
     case 'Access': {
       const p = d.countryPolicy || {};
@@ -1943,6 +2160,12 @@ document.addEventListener('submit', async (e) => {
   button.disabled = true;
   if (passkeyButton) passkeyButton.disabled = true;
   try {
+    if (action === 'provision') {
+      const connect = f.querySelector('[data-op=connectBoard]');
+      if (connect) connect.disabled = true;
+      try { return await provision(f, fd); }
+      finally { if (connect) connect.disabled = false; }
+    }
     if (f.selectedPasskey) {
       const back = f.querySelector('.login-back');
       if (back) back.disabled = true;
@@ -2075,15 +2298,15 @@ document.addEventListener('submit', async (e) => {
       );
       return;
     }
+    if (r.token) {
+      modal('Copy this key now', keyResult(r.token));
+      try { await refresh(); } catch { notice('Key created. Refresh the list after copying it.'); }
+      return;
+    }
     if (dialog.open) dialog.close();
     await refresh();
     if(r.invitation)return modal('Send privately to the verified user','<textarea readonly rows="4">'+esc(r.invitation)+'</textarea>');
-    if (r.token)
-      modal(
-        'Copy this key now',
-        '<p>You cannot retrieve it later.</p><textarea readonly rows="3">' + esc(r.token) + '</textarea>',
-      );
-    else if (current.data) notice('Saved');
+    if (current.data) notice('Saved');
   } catch (err) {
     if (f.selectedPasskey && f.isConnected) {
       adminGate(current);
@@ -2158,6 +2381,19 @@ document.addEventListener('click', async (e) => {
     if (op === 'editApp') return appForm(d.apps.find((a) => a.id === id));
     if (op === 'editUser') return userForm(d.users.find((u) => u.id === id));
     if (op === 'checkAddress') return diagnosticResults(id,await api('diagnose',{ip:id,app:'*'}));
+    if (op === 'newDevice') return deviceEditor();
+    if (op === 'connectBoard') return await connectBoard(button.form);
+    if (op === 'addWifi') {
+      const list = dialog.querySelector('#networks');
+      if (list.children.length >= 4) throw Error('Up to four Wi-Fi networks are supported.');
+      list.insertAdjacentHTML('beforeend', wifiFields(list.children.length + 1));
+      return;
+    }
+    if (op === 'removeWifi') {
+      button.closest('fieldset').remove();
+      dialog.querySelectorAll('#networks legend').forEach((el,i) => el.textContent = '2.4 GHz network ' + (i+1));
+      return;
+    }
     if (op === 'newKey') return keyEditor();
     if (op === 'editKey') return keyEditor(d.keys.find(k=>k.name===id));
     if (op === 'linkedKey') return keyEditor({uid:id});
@@ -2181,11 +2417,11 @@ document.addEventListener('click', async (e) => {
     }
     if (op === 'copyNow') {
       try {
-        await navigator.clipboard.writeText(dialog.querySelector('textarea').value);
+        await navigator.clipboard.writeText(button.parentElement.querySelector('textarea').value);
         button.textContent = 'Copied';
       } catch {
-        dialog.querySelector('textarea').select();
-        button.textContent = 'Link selected · copy manually';
+        button.parentElement.querySelector('textarea').select();
+        button.textContent = 'Text selected · copy manually';
       }
       return;
     }

@@ -661,7 +661,18 @@ async function test() {
     assert.equal(verify(address),403);
     assert.equal(verify('1.1.1.1'),204);
     assert.ok((await admin('dnsHistory',{id:domainId})).history[0].before.includes(address));
+    // Only a signed-in administrator may render an encrypted provisioning envelope.
+    const packet = { payload: 'A'.repeat(400) };
+    await endpoint('admin', lan, 'unpaired')('deviceQr', packet, 401);
+    await user('deviceQr', packet, 403);
+    await admin('deviceQr', { payload: 'http://wrong.example/' }, 400);
+    await admin('deviceQr', { payload: 'A'.repeat(8001) }, 400);
+    const qr = await admin('deviceQr', packet);
+    assert.match(qr.images[0], /^data:image\/png;base64,/);
+    assert.equal((await admin('deviceQr', { payload: 'A'.repeat(1400) })).images.length, 2);
     const linked = await admin('key',{name:'linked',uid:created.id,inherit:true});
+    assert.match(linked.token, /^[a-f0-9]{64}$/);
+    assert.ok(!JSON.stringify(await admin('state')).includes(linked.token));
     const renew = () => route(false,'POST','/api/v1/knock',{authorization:'Bearer '+linked.token},address);
     assert.deepEqual(renew()[1].applications,['media']);
     const renewal = latest();

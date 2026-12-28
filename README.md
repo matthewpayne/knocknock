@@ -162,3 +162,11 @@ Use Node 22 in a writable checkout. Run `npm ci --ignore-scripts` and `npm test`
 Server modules live in `src/` and browser assets in `public/`. The portal serves explicitly mapped URLs. Add new files to the appropriate ignore-file allowlists. Keep local configuration, credentials and data outside this checkout.
 
 The bundled Fluent icons use the [Microsoft Fluent UI license](licenses/FLUENT-LICENSE.txt).
+
+## ESP32 companion
+
+Keep a household connected even when its public IP changes. The
+[ESP32-C3 SuperMini companion](firmware/esp32/README.md) renews access every five
+minutes with a dedicated API key. Open **API keys → Add IoT device** in desktop
+Edge or Chrome, connect the flashed board over USB and send up to four Wi-Fi
+profiles. An encrypted QR transfer is also available for phone setup.

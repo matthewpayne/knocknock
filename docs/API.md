@@ -1,5 +1,16 @@
 # knocknock API
 
+## Create a key
+
+Open **API keys → New key** in the private administrator portal. Choose a name and
+application permissions. Copy the bearer key before closing the result. The page
+also shows the full public API destination, including any custom port. If a key
+was lost, revoke it and issue a replacement. Only the digest is stored.
+
+For a [Knocknock companion](../firmware/esp32/README.md), **Add IoT device**
+can issue a dedicated key and transfer it to a flashed board. Existing key
+permissions, revocation and access rules apply to these renewals.
+
 ## Renew an address
 
 Send `POST /api/v1/knock` over HTTPS through the public Traefik router to port 9000. Use the header `Authorization: Bearer <key>` with a 64-character hexadecimal key. No request body is required. The server uses the caller's address and the applications assigned to the key.

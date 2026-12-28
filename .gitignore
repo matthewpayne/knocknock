@@ -70,3 +70,13 @@
 !/docs/DEVELOPMENT.md
 !/docs/CODING-STANDARDS.md
 !/src/domains.js
+
+# ESP32 companion sources; keep build output and local credentials ignored.
+!/firmware/
+!/firmware/esp32/
+!/firmware/esp32/platformio.ini
+!/firmware/esp32/README.md
+!/firmware/esp32/src/
+!/firmware/esp32/src/main.cpp
+!/firmware/esp32/include/
+!/firmware/esp32/include/trust.h
