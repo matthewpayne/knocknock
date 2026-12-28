@@ -6,7 +6,7 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const defaults = { limit: 10000, days: 90, pageSize: 50, renewals: true, failures: true };
+const defaults = { limit: 10000, days: 90, pageSize: 50, renewals: true, debugRenewals: false, failures: true };
 const successful = new Set(['login', 'adminSignInPasskey', 'signInPasskey', 'knock', 'enroll', 'apiRenew']);
 let db, settings, timer, insert, unhealthy = false;
 
@@ -57,7 +57,7 @@ function init(dir, legacy) {
     `);
     insert = db.prepare('INSERT INTO events(at,event,outcome,search,payload) VALUES(?,?,?,?,?)');
     const saved = db.prepare("SELECT value FROM meta WHERE name='settings'").get();
-    settings = saved ? JSON.parse(saved.value) : { ...defaults };
+    settings = { ...defaults, ...(saved ? JSON.parse(saved.value) : {}) };
     timer = setInterval(() => {
       try { expire(); } catch { warn(); }
     }, 3600000);
@@ -83,12 +83,12 @@ function warn() {
 
 /** Only known fields from the server may reach disk. Never store a raw request or credential. */
 function record(event, ip, who = '', details = {}) {
-  if ((event === 'apiRenew' && !settings.renewals) ||
+  if ((event === 'apiRenew' && (!settings.renewals || (details.routine && !settings.debugRenewals))) ||
       (event.endsWith('Failed') && !settings.failures)) return;
-  const { actor, device, method, grantIp, previousIp, until, passkey } = details;
+  const { actor, device, method, grantIp, previousIp, until, passkey, previousAt, gapMs } = details;
   try {
     transaction(() => {
-      append({ at: Date.now(), event, ip, who, actor, device, method, grantIp, previousIp, until, passkey });
+      append({ at: Date.now(), event, ip, who, actor, device, method, grantIp, previousIp, until, passkey, previousAt, gapMs });
       // IDs increase by one per insert. Deleting old rows by ID avoids scanning the history.
       db.prepare('DELETE FROM events WHERE id <= last_insert_rowid() - ?').run(settings.limit);
       expire();

@@ -233,7 +233,7 @@ async function managementTests() {
 async function auditTests(password) {
   const local = endpoint('admin', '192.168.7.35', 'audit');
   const policy = (await admin('state')).data.auditSettings;
-  assert.deepEqual(policy, { limit: 10000, days: 90, pageSize: 50, failures: true, renewals: true });
+  assert.deepEqual(policy, { limit: 10000, days: 90, pageSize: 50, failures: true, renewals: true, debugRenewals: false });
   await local('auditPage', {}, 401);
   await local('auditExport', {}, 401);
   await local('clearAudit', { confirm: 'CLEAR', current: password }, 401);
@@ -680,6 +680,49 @@ async function test() {
     assert.equal(renewal.ip, address);
     assert.equal(renewal.who, 'linked');
     assert.ok(!JSON.stringify(renewal).includes(linked.token));
+    const count = async () => (await admin('auditPage',{event:'apiRenew'})).count;
+    const initialCount = await count();
+    renew();
+    assert.equal(await count(), initialCount);
+    const policy = (await admin('state')).data.auditSettings;
+    await admin('auditSettings', { ...policy, debugRenewals:true });
+    renew();
+    assert.equal(latest().method, 'Routine renewal');
+    await admin('auditSettings', policy);
+    const checkIn = (suffix = "") => route(false,'POST','/api/v1/knock',{
+      authorization:'Bearer '+linked.token,
+      'x-knock-device':'c3-v1;0.3.1;612;-64;1;auto;cloudflare;plain;0123456789abcdef' + suffix,
+    }, address);
+    assert.equal(checkIn()[0], 200);
+    const device = async () => (await admin('state')).data.keys.find(k=>k.name==='linked').companion;
+    assert.equal((await device()).signal, -64);
+    assert.equal((await device()).boot, undefined);
+    await user('deviceCommand', {id:'linked', command:'restart'}, 403);
+    await admin('deviceCommand', {id:'linked', command:'shell'}, 400);
+    await admin('deviceCommand', {id:'linked', command:'interval-4'}, 400);
+    assert.equal(checkIn(';0')[1].wakeSeconds, 300);
+    await admin('deviceCommand', {id:'linked', command:'interval-2'}, 400);
+    for (const hours of [1,4,6,12,24,0]) {
+      await admin('deviceCommand', {id:'linked', command:'interval-' + hours});
+      const result = checkIn(';0')[1];
+      assert.equal(result.command, 'interval-' + hours);
+      const seen = await device();
+      assert.equal(result.wakeSeconds, hours ? Math.min(hours*3600, (Date.parse(result.expires)-seen.seenAt)/1000-1200) : 300);
+      assert.equal(seen.nextAt, seen.seenAt + result.wakeSeconds * 1000);
+      assert.equal(checkIn(';' + hours)[1].command, undefined);
+      assert.equal((await device()).hours, hours);
+      await admin('deviceCommand', {id:'linked', command:'identify'});
+      assert.ok((await device()).command.until > (await device()).nextAt);
+      await admin('deviceCommand', {id:'linked', command:'cancel'});
+    }
+    await admin('deviceCommand', {id:'linked', command:'restart'});
+    await admin('deviceCommand', {id:'linked', command:'cancel'});
+    assert.equal(checkIn()[1].command, undefined);
+    await admin('deviceCommand', {id:'linked', command:'identify'});
+    assert.equal(checkIn()[1].command, 'identify');
+    assert.ok((await device()).command.sentAt);
+    assert.equal(checkIn()[1].command, undefined);
+    await admin('deviceCommand', {id:'linked', command:'restart'});
     assert.equal(verify(address),204);
     const apiGrant = (await allows()).find(x => x.kind === 'API key' && x.name === 'linked');
     await admin('revokeAllow', { id: apiGrant.ref });
@@ -689,7 +732,7 @@ async function test() {
     assert.equal(revoked.actor, 'test');
     assert.equal(verify(address), 403);
     assert.equal(verify('1.1.1.1'), 204);
-    assert.equal(renew()[0], 200);
+    assert.equal(checkIn()[1].command, undefined);
     await admin('revokeAllow', { id: apiGrant.ref }, 409);
     assert.equal(verify(address), 204);
     await admin('editKey',{id:'linked',uid:created.id,apps:['media']});

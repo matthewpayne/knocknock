@@ -179,6 +179,37 @@ function manage(op,name,apps) {
 // #endregion
 
 // #region Renewal and ForwardAuth
+// Treat telemetry as untrusted metadata. It never provides credentials or permissions.
+function companionInfo(value) {
+  if (typeof value !== 'string' || value.length > 128) return;
+  const fields = /^c3-v1;(\d{1,3}\.\d{1,3}\.\d{1,3});(\d{1,10});(-?\d{1,3});([1-4]);(auto|custom|google|cloudflare);(off|google|cloudflare);(plain|hardware);([a-f0-9]{16})(?:;(0|1|4|6|12|24))?$/.exec(value);
+  if (!fields || +fields[3] < -127 || +fields[3] > 0) return;
+  const [, firmware, uptime, signal, profile, dns, fallback, storage, boot, hours] = fields;
+  return { firmware, uptime:+uptime, signal:+signal, profile:+profile, dns, fallback, storage, boot, ...(hours === undefined ? {} : {hours:+hours}) };
+}
+
+function describeRenewal(previous, now, ip, device) {
+  const events = [];
+  const previousAt = previous?.seenAt;
+  const gapMs = previousAt === undefined ? undefined : now - previousAt;
+  if (!previous) events.push('First authorization');
+  else {
+    if (previous.ip !== ip) events.push('IP address changed');
+    if (previous.until <= now) events.push('Access restored after expiry');
+    else if (device && now >= (previous.nextAt ?? previousAt + 300000) + 600000) events.push('Check-ins resumed');
+    if (device && !previous.device) events.push('First device check-in');
+    if (device && previous.device && device.hours !== previous.device.hours && device.hours !== undefined)
+      events.push(device.hours ? 'Deep sleep every ' + device.hours + 'h' : 'Always connected');
+    if (device && previous.device && device.boot !== previous.device.boot) events.push('Device restarted');
+    if (device && previous.device && device.firmware !== previous.device.firmware) events.push('Firmware changed');
+  }
+  return {
+    routine: !events.length, method: events.join(' · ') || 'Routine renewal',
+    device: device && 'ESP32-C3 ' + device.firmware,
+    grantIp: ip, previousIp: previous?.ip, previousAt, gapMs,
+  };
+}
+
 /**
  * Build a request router with process-local API grants and failure counters.
  * @param {() => number} [clock] - Epoch milliseconds, injectable for tests.
@@ -228,13 +259,40 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({}),audi
     }
     const until=now+settings.authorization_hours*3600000;
     // A renewal moves one key to a new IP. Other keys retain independent grants.
-    const previous = grants.find(g => g.digest === k.digest && g.revision === k.revision && g.until > now);
-    const next=grants.filter(g=>g.digest!==k.digest&&g.until>now);
-    next.push({digest:k.digest,ip,until,revision:k.revision});
+    const previous = grants.find(g => g.digest === k.digest && g.revision === k.revision);
+    const device = companionInfo(headers['x-knock-device']);
+    const details = describeRenewal(previous, now, ip, device);
+    // Keep a recent observation after expiry. ForwardAuth still checks until.
+    const currentKeys = new Set(users.map(user => user.digest));
+    const next = grants.filter(g => g.digest !== k.digest && currentKeys.has(g.digest) &&
+      (g.until > now || g.seenAt > now - 30 * 86400000));
+    const grant = {digest:k.digest, ip, until, revision:k.revision, seenAt:now, device};
+    const command = device && k.command;
+    const response = {expires:new Date(until).toISOString(), applications:apps};
+    if (previous?.sentId) {
+      grant.sentId = previous.sentId;
+      grant.sentAt = previous.sentAt;
+    }
+    if (command && command.until > now && command.revision === k.revision &&
+        previous?.sentId !== command.id && (['identify','restart'].includes(command.action) ||
+          (device.hours !== undefined && /^interval-(0|1|4|6|12|24)$/.test(command.action)))) {
+      // Mark delivery before sending. Lost responses must never cause repeated restarts.
+      response.command = command.action;
+      grant.sentAt = now;
+      grant.sentId = command.id;
+    }
+    if (device?.hours !== undefined) {
+      const hours = response.command?.startsWith('interval-') ? Number(response.command.slice(9)) : device.hours;
+      // Leave time for a retry without extending the authorization.
+      response.wakeSeconds = hours ? Math.min(hours * 3600, settings.authorization_hours * 3600 - 1200) : 300;
+      grant.nextAt = now + response.wakeSeconds * 1000;
+    }
+    next.push(grant);
     write('authorizations',next); grants=next;
-    audit?.('apiRenew', ip, k.name, { grantIp: ip, previousIp: previous?.ip, until });
-    console.log(new Date(now).toISOString(),'renewed',k.name);
-    return [200,{expires:new Date(until).toISOString(),applications:apps}];
+    audit?.('apiRenew', ip, k.name, { ...details, until });
+    if (response.command) audit?.('commandSent', ip, k.name, {method:response.command});
+    if (!details.routine) console.log(new Date(now).toISOString(), details.method, k.name);
+    return [200,response];
   };
 }
 // #endregion
@@ -277,6 +335,8 @@ function serve() {
         const ip=client(req.socket.remoteAddress,await dns.resolve4(proxy),req.headers['x-forwarded-for']);
         if(admin||(!verify&&req.url!=='/api/v1/knock'))return await portal.handle(req,res,admin,ip,proxy);
         const [code,body]=route(verify,req.method,req.url,req.headers,ip);
+        if (body?.wakeSeconds) res.setHeader('X-Knock-Wake-Seconds', body.wakeSeconds);
+        if (body?.command) res.setHeader('X-Knock-Command', body.command);
         res.writeHead(code); res.end(body?JSON.stringify(body):'');
       } catch(e) {
         console.error('Request failed',e.code||'configuration or storage error');
