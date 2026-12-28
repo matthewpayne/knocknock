@@ -167,6 +167,12 @@ The bundled Fluent icons use the [Microsoft Fluent UI license](licenses/FLUENT-L
 
 Keep a household connected even when its public IP changes. The
 [ESP32-C3 SuperMini companion](firmware/esp32/README.md) renews access every five
-minutes with a dedicated API key. Open **API keys → Add IoT device** in desktop
+minutes by default with a dedicated API key. Open **API keys → Add IoT device** in desktop
 Edge or Chrome, connect the flashed board over USB and send up to four Wi-Fi
 profiles. An encrypted QR transfer is also available for phone setup.
+
+In [Devices → IoT devices](docs/PORTALS.md#iot-devices), expand **Owner · Device**
+to check Wi-Fi signal, firmware, encryption and last contact. Queue a restart,
+blink the LED or choose a 1, 4, 6, 12 or 24-hour sleep interval. Firmware
+0.5.0 can test a DNS change remotely and keep the previous settings if the
+check-in fails. Search **Audit** by API key name for device activity.

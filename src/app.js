@@ -13,6 +13,7 @@
  * @property {Array<{name:string, digest:string, apps:string[]}>} users - Automation keys.
  */
 'use strict';
+const dnsCommand = require('./device-dns');
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
 const {randomBytes, createHash} = require('node:crypto');
 const {isIP, BlockList} = require('node:net');
@@ -182,16 +183,18 @@ function manage(op,name,apps) {
 // Treat telemetry as untrusted metadata. It never provides credentials or permissions.
 function companionInfo(value) {
   if (typeof value !== 'string' || value.length > 128) return;
-  const fields = /^c3-v1;(\d{1,3}\.\d{1,3}\.\d{1,3});(\d{1,10});(-?\d{1,3});([1-4]);(auto|custom|google|cloudflare);(off|google|cloudflare);(plain|hardware);([a-f0-9]{16})(?:;(0|1|4|6|12|24))?$/.exec(value);
+  const fields = /^c3-v1;(\d{1,3}\.\d{1,3}\.\d{1,3});(\d{1,10});(-?\d{1,3});([1-4]);(auto|custom|google|cloudflare);(off|google|cloudflare);(plain|hardware);([a-f0-9]{16})(?:;(0|1|4|6|12|24)(?:;(ready|trial|saved|rollback))?)?$/.exec(value);
   if (!fields || +fields[3] < -127 || +fields[3] > 0) return;
-  const [, firmware, uptime, signal, profile, dns, fallback, storage, boot, hours] = fields;
-  return { firmware, uptime:+uptime, signal:+signal, profile:+profile, dns, fallback, storage, boot, ...(hours === undefined ? {} : {hours:+hours}) };
+  const [, firmware, uptime, signal, profile, dns, fallback, storage, boot, hours, dnsResult] = fields;
+  return { firmware, uptime:+uptime, signal:+signal, profile:+profile, dns, fallback, storage, boot, dnsResult, ...(hours === undefined ? {} : {hours:+hours}) };
 }
 
 function describeRenewal(previous, now, ip, device) {
   const events = [];
   const previousAt = previous?.seenAt;
   const gapMs = previousAt === undefined ? undefined : now - previousAt;
+  if (device?.dnsResult === 'saved') events.push('DNS settings saved');
+  if (device?.dnsResult === 'rollback') events.push('DNS test failed · previous settings retained');
   if (!previous) events.push('First authorization');
   else {
     if (previous.ip !== ip) events.push('IP address changed');
@@ -272,9 +275,13 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({}),audi
     if (previous?.sentId) {
       grant.sentId = previous.sentId;
       grant.sentAt = previous.sentAt;
+      if (previous.sentId === command?.id && dnsCommand(command.action)) {
+        grant.dnsOutcome = device.dnsResult === 'ready' ? previous.dnsOutcome : device.dnsResult;
+      }
     }
-    if (command && command.until > now && command.revision === k.revision &&
+    if (command && device.dnsResult !== 'trial' && command.until > now && command.revision === k.revision &&
         previous?.sentId !== command.id && (['identify','restart'].includes(command.action) ||
+          (device.dnsResult && dnsCommand(command.action)) ||
           (device.hours !== undefined && /^interval-(0|1|4|6|12|24)$/.test(command.action)))) {
       // Mark delivery before sending. Lost responses must never cause repeated restarts.
       response.command = command.action;
@@ -285,12 +292,12 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({}),audi
       const hours = response.command?.startsWith('interval-') ? Number(response.command.slice(9)) : device.hours;
       // Leave time for a retry without extending the authorization.
       response.wakeSeconds = hours ? Math.min(hours * 3600, settings.authorization_hours * 3600 - 1200) : 300;
-      grant.nextAt = now + response.wakeSeconds * 1000;
+      grant.nextAt = now + (dnsCommand(response.command) || device.dnsResult === 'trial' ? 300 : response.wakeSeconds) * 1000;
     }
     next.push(grant);
     write('authorizations',next); grants=next;
     audit?.('apiRenew', ip, k.name, { ...details, until });
-    if (response.command) audit?.('commandSent', ip, k.name, {method:response.command});
+    if (response.command) audit?.('commandSent', ip, k.name, {method:dnsCommand(response.command) ? 'Test DNS · ' + response.command.split(':')[1] : response.command});
     if (!details.routine) console.log(new Date(now).toISOString(), details.method, k.name);
     return [200,response];
   };

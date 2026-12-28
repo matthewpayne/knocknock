@@ -698,6 +698,43 @@ function wifiFields(index) {
     (index > 1 ? btn('Remove network', 'removeWifi') : '') + '</fieldset>';
 }
 
+function resolverFields(mode = 'auto', fallbackDns = 'cloudflare') {
+  return '<h3>DNS resolution</h3>' +
+    select('API hostname resolver', 'dnsMode', mode, {
+      auto: 'Automatic · DHCP', cloudflare: 'Cloudflare · 1.1.1.1 / 1.0.0.1 (HTTPS)',
+      google: 'Google · 8.8.8.8 / 8.8.4.4 (HTTPS)', custom: 'Custom · IPv4 servers',
+    }) +
+    '<div id="customDns" hidden>' +
+    field('Primary DNS', 'dns1', '', 'text', 'maxlength="15"') +
+    field('Secondary DNS (optional)', 'dns2', '', 'text', 'maxlength="15"') +
+    blank('Custom servers use standard DNS without encryption.') + '</div>' +
+    '<div id="secureRetry">' + select('Secure fallback on connection failure', 'dnsFallback', fallbackDns, {
+      off: 'Off', cloudflare: 'Cloudflare over HTTPS', google: 'Google over HTTPS',
+    }) + blank('Sends the API hostname to the selected provider if local DNS or the HTTPS connection fails. No retry after an HTTP response.') + '</div>';
+}
+
+function bindResolver(f) {
+  f.elements.dnsMode.addEventListener('change', () => {
+    const mode = f.elements.dnsMode.value;
+    f.querySelector('#customDns').hidden = mode !== 'custom';
+    f.querySelector('#secureRetry').hidden = !['auto','custom'].includes(mode);
+  });
+  f.elements.dnsMode.dispatchEvent(new Event('change'));
+}
+
+function resolverValues(fd) {
+  const mode = fd.get('dnsMode');
+  const fallbackDns = ['auto','custom'].includes(mode) ? fd.get('dnsFallback') : 'off';
+  const primary = mode === 'custom' ? fd.get('dns1').trim() : '';
+  const secondary = mode === 'custom' ? fd.get('dns2').trim() : '';
+  const ipv4 = ip => ip.split('.').length === 4 && ip.split('.').every(part =>
+    /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255) &&
+    Number(ip.split('.')[0]) > 0 && Number(ip.split('.')[0]) < 224;
+  if (mode === 'custom' && (!ipv4(primary) || (secondary && !ipv4(secondary))))
+    throw Error('Enter a primary IPv4 DNS address and an optional secondary address.');
+  return [mode,primary,secondary,fallbackDns];
+}
+
 function deviceEditor() {
   if (!current.data.apps.length) return modal('Create an application first', btn('Add application','editApp'));
   modal('Add IoT device', form('provision',
@@ -724,26 +761,11 @@ function deviceEditor() {
     blank('Use a unique device password. Keep your Knocknock administrator password separate.') +
     '<div id="networks">' + wifiFields(1) + '</div>' + btn('Add Wi-Fi network','addWifi') +
     scheduleSelect(0) +
-    '<h3>DNS resolution</h3>' +
-    select('API hostname resolver', 'dnsMode', 'auto', {
-      auto: 'Automatic · DHCP', cloudflare: 'Cloudflare · 1.1.1.1 / 1.0.0.1 (HTTPS)',
-      google: 'Google · 8.8.8.8 / 8.8.4.4 (HTTPS)', custom: 'Custom · IPv4 servers',
-    }) +
-    '<div id="customDns" hidden>' +
-    field('Primary DNS', 'dns1', '', 'text', 'maxlength="15"') +
-    field('Secondary DNS (optional)', 'dns2', '', 'text', 'maxlength="15"') +
-    blank('Custom servers use standard DNS without encryption.') + '</div>' +
-    '<div id="secureRetry">' + select('Secure fallback on connection failure', 'dnsFallback', 'cloudflare', {
-      off: 'Off', cloudflare: 'Cloudflare over HTTPS', google: 'Google over HTTPS',
-    }) + blank('Sends the API hostname to the selected provider if local DNS or the HTTPS connection fails. No retry after an HTTP response.') + '</div>' +
+    resolverFields() +
     blank('Wi-Fi and device passwords stay in this browser until encrypted for the board.'), 'Send settings'));
   const f = dialog.querySelector('form');
   syncCredential(f);
-  f.elements.dnsMode.addEventListener('change', () => {
-    const mode = f.elements.dnsMode.value;
-    f.querySelector('#customDns').hidden = mode !== 'custom';
-    f.querySelector('#secureRetry').hidden = !['auto','custom'].includes(mode);
-  });
+  bindResolver(f);
   f.elements.existing.addEventListener('input', () => {
     const reuse = !!f.elements.existing.value.trim();
     f.querySelector('#newDeviceKey').hidden = reuse;
@@ -854,16 +876,7 @@ async function provision(f, fd) {
   if (ssids.length > 4 || new Set(ssids).size !== ssids.length ||
       ssids.some((s,i) => !s || enc.encode(s).length > 32 || enc.encode(passwords[i]).length > 63))
     throw Error('Use distinct Wi-Fi names up to 32 bytes and passwords up to 63 bytes.');
-  const mode = fd.get('dnsMode');
-  const fallbackDns = ['auto','custom'].includes(mode) ? fd.get('dnsFallback') : 'off';
-  const primary = mode === 'custom' ? fd.get('dns1').trim() : '';
-  const secondary = mode === 'custom' ? fd.get('dns2').trim() : '';
-  const ipv4 = ip => ip.split('.').length === 4 && ip.split('.').every(part =>
-    /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255) &&
-    Number(ip.split('.')[0]) > 0 && Number(ip.split('.')[0]) < 224;
-  if (mode === 'custom' && (!ipv4(primary) || (secondary && !ipv4(secondary))))
-    throw Error('Enter a primary IPv4 DNS address and an optional secondary address.');
-  const dns = ['dns1',mode,primary,secondary,fallbackDns];
+  const dns = ['dns1', ...resolverValues(fd)];
   const sleep = fd.get('hours') === '0' ? [] : ['sleep1',fd.get('hours')];
   const apps = fd.getAll('apps'), uid = fd.get('uid'), inherit = fd.has('inherit');
   let token = fd.get('existing').trim();
@@ -1005,9 +1018,13 @@ function companionCard(key) {
   const pending = command && !command.sentAt && command.until > now;
   const overdue = now >= (c.nextAt ?? c.seenAt + 300000) + 600000;
   const label = !key.effective.length ? 'Suspended' : overdue ? 'Overdue' : 'Recent check-in';
-  return '<article class="companion">' +
-    row(key.name + ' · ' + (key.owner || 'Independent'), 'Last check-in ' + when(c.seenAt) + ' · ' + c.ip,
-      badge(label, overdue || !key.effective.length ? 'review' : 'ok')) +
+  const dnsChange = command?.action.startsWith('dns:');
+  const expanded = [...root.querySelectorAll('details.companion[open]')].some(el => el.dataset.key === key.name);
+  return '<details class="companion" data-key="' + esc(key.name) + '"' + (expanded ? ' open' : '') + '>' +
+    '<summary><strong>' + esc((key.owner || 'Independent') + ' · ' + key.name) + '</strong> ' +
+    badge(label, overdue || !key.effective.length ? 'review' : 'ok') +
+    (pending ? ' · Command queued' : '') +
+    '<br><small>Last check-in ' + esc(when(c.seenAt) + ' · ' + c.ip) + '</small></summary>' +
     row('ESP32-C3 · firmware ' + c.firmware, 'Uptime at check-in ' + elapsed(c.uptime) +
       ' · Wi-Fi ' + c.signal + ' dBm · Profile ' + c.profile) +
     row('DNS · ' + c.dns, 'Secure fallback ' + c.fallback + ' · Settings ' +
@@ -1016,11 +1033,15 @@ function companionCard(key) {
       (key.until ? ' · Grant expires ' + when(key.until) : ' · No active grant')) +
     (c.hours !== undefined ? row(schedules[c.hours], 'Next check-in expected ' + when(c.nextAt)) +
       (!pending && key.effective.length ? scheduleSelect(c.hours) + btn('Queue schedule','scheduleDevice',key.name) : '') : '') +
-    (command ? row('Command · ' + (command.action.startsWith('interval-') ? schedules[command.action.slice(9)] : command.action), command.sentAt ? 'Sent ' + when(command.sentAt) :
+    (dnsChange ? row('DNS test · ' + command.action.split(':')[1], !command.sentAt ?
+      (pending ? 'Queued until ' : 'Expired ') + when(command.until) :
+      ({trial:'Testing connection',saved:'Saved on device',rollback:'Test failed · previous DNS retained'}[c.dnsOutcome] ||
+        'Sent · awaiting confirmation')) :
+    command ? row('Command · ' + (command.action.startsWith('interval-') ? schedules[command.action.slice(9)] : command.action), command.sentAt ? 'Sent ' + when(command.sentAt) :
       (pending ? 'Queued until ' : 'Expired ') + when(command.until)) : '') +
     '<div class="actions">' + (pending ? btn('Cancel command','cancelDevice',key.name) :
-      key.effective.length ? btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
-      btn('Permissions','editKey',key.name) + '</div></article>';
+      key.effective.length ? (c.dnsResult ? btn('Change DNS','deviceDns',key.name) : '') + btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
+      btn('Permissions','editKey',key.name) + '</div></details>';
 }
 
 function keyRow(x) {
@@ -2239,6 +2260,12 @@ document.addEventListener('submit', async (e) => {
   button.disabled = true;
   if (passkeyButton) passkeyButton.disabled = true;
   try {
+    if (action === 'deviceDns') {
+      await api('deviceCommand', {id:f.dataset.id, command:['dns', ...resolverValues(fd)].join(':')});
+      dialog.close();
+      await refresh();
+      return notice('DNS test queued for next check-in');
+    }
     if (action === 'provision') {
       const connect = f.querySelector('[data-op=connectBoard]');
       if (connect) connect.disabled = true;
@@ -2468,6 +2495,12 @@ document.addEventListener('click', async (e) => {
       await api('deviceCommand', {id, command});
       await refresh();
       return notice(command === 'cancel' ? 'Command cancelled' : 'Queued for next check-in');
+    }
+    if (op === 'deviceDns') {
+      const c = d.keys.find(k => k.name === id).companion;
+      modal('Change DNS · ' + id, form('deviceDns', resolverFields(c.dns,c.fallback) +
+        blank('At the next check-in the device restarts and tests the resolver without fallback. It saves the change only after a successful HTTPS check-in. Otherwise it keeps the previous settings.'), 'Queue DNS test', id));
+      return bindResolver(dialog.querySelector('form'));
     }
     if (op === 'newDevice') return deviceEditor();
     if (op === 'connectBoard') return await connectBoard(button.form);

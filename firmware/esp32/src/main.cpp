@@ -17,7 +17,7 @@
 #include <mbedtls/base64.h>
 #include <mbedtls/gcm.h>
 
-constexpr char VERSION[] = "0.4.0";
+constexpr char VERSION[] = "0.5.0";
 constexpr int BUTTON = 9, LED = 8; // SuperMini: BOOT and active-low blue LED.
 constexpr uint32_t SETUP_MS = 600000, RENEW_MS = 300000, RETRY_MS = 900000;
 Preferences prefs;
@@ -30,6 +30,25 @@ int lastHttp = 0;
 bool renewed = false, testFallback = false;
 String connectionDetail, bootId;
 uint32_t identifyUntil = 0, sleepAt = 0, wakeAt = 0;
+// A short timer restart clears cached answers and restores DHCP DNS. Only
+// the candidate resolver crosses this boundary, never a credential.
+RTC_DATA_ATTR char dnsCandidate[72] = {};
+RTC_DATA_ATTR char dnsResult[10] = "ready";
+Resolver trial;
+bool testingDns = false;
+
+bool parseDns(const String &cmd, Resolver &out) {
+  if (!cmd.startsWith("dns:") || cmd.length() >= sizeof(dnsCandidate)) return false;
+  int at = 4;
+  for (String *part : {&out.mode, &out.primary, &out.secondary}) {
+    int end = cmd.indexOf(':', at);
+    if (end < at) return false;
+    *part = cmd.substring(at, end);
+    at = end + 1;
+  }
+  out.fallback = cmd.substring(at);
+  return out.valid();
+}
 RTC_DATA_ATTR char cycleId[17] = {};
 RTC_DATA_ATTR uint64_t uptimeBase = 0;
 
@@ -290,6 +309,7 @@ void registerRoutes();
 void startPortal() {
   if (portal) return;
   pairing = randomSecret(); nextPart = 1; qrParts = ""; incoming = ""; serialLine = "";
+  testingDns = false; dnsCandidate[0] = 0;
   sleepAt = 0; portal = true; portalStart = millis(); csrf = randomSecret();
   WiFi.mode(WIFI_AP_STA);
   String name = "Knock-" + WiFi.macAddress().substring(12); name.replace(":", "");
@@ -404,11 +424,29 @@ public:
   }
 };
 
+void finishDnsTrial(bool success) {
+  // Restore DHCP and clear any custom resolver cache even after a failure.
+  testingDns = false;
+  strcpy(dnsResult, success ? "saved" : "rollback");
+  sleepAt = millis() + 100;
+  wakeAt = sleepAt + 1000;
+  nextRenew = millis() + 30000;
+}
+
 void renew() {
   // SECURITY: never bypass certificate validation or follow redirects with the bearer key.
   if (time(nullptr) < 1700000000) { Serial.println("Waiting for network time before HTTPS"); nextRenew = millis() + 30000; return; }
   Resolver active = settings.dns;
-  if (testFallback) active.fallback = "cloudflare";
+  if (testingDns) {
+    String host = settings.url.substring(8, settings.url.indexOf('/', 8));
+    IPAddress literal;
+    if (host.startsWith("[") || literal.fromString(host.substring(0, host.indexOf(':')))) {
+      finishDnsTrial(false);
+      return;
+    }
+    active = trial;
+    active.fallback = "off";
+  } else if (testFallback) active.fallback = "cloudflare";
   ApiTransport tls(active, settings.root.isEmpty() ? DEFAULT_CA : settings.root.c_str());
   tls.setHandshakeTimeout(15);
   RenewalClient http;
@@ -417,20 +455,41 @@ void renew() {
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   if (!http.begin(tls, settings.url)) {
     Serial.println("HTTPS initialization failed");
-    renewed = false; nextRenew = millis() + RETRY_MS; return;
+    renewed = false; nextRenew = millis() + RETRY_MS;
+    if (testingDns) finishDnsTrial(false);
+    return;
   }
   // Report only bounded device data. Keep local addresses, SSIDs and credentials private.
   const char *responseFields[] = {"X-Knock-Command", "X-Knock-Wake-Seconds"};
   http.collectHeaders(responseFields, 2);
   String info = String("c3-v1;") + VERSION + ";" + String(uptimeBase + esp_timer_get_time() / 1000000LL) +
-    ";" + String(WiFi.RSSI()) + ";" + String(network + 1) + ";" + active.mode + ";" +
-    active.fallback + ";" + (vault::slot >= 0 ? "hardware" : "plain") + ";" + bootId + ";" + String(settings.hours);
+    ";" + String(WiFi.RSSI()) + ";" + String(network + 1) + ";" + settings.dns.mode + ";" +
+    settings.dns.fallback + ";" + (vault::slot >= 0 ? "hardware" : "plain") + ";" + bootId + ";" + String(settings.hours);
+  info += ";";
+  info += testingDns ? "trial" : dnsResult;
   http.addHeader("X-Knock-Device", info);
   http.addHeader("Authorization", "Bearer " + settings.key);
   lastHttp = http.POST("");
   renewed = lastHttp == 200;
+  if (testingDns) {
+    http.end();
+    Settings next = settings;
+    next.dns = trial;
+    finishDnsTrial(renewed && saveSettings(next, false));
+    return;
+  }
   if (renewed) {
+    strcpy(dnsResult, "ready");
     const String command = http.header("X-Knock-Command");
+    Resolver candidate;
+    if (parseDns(command, candidate)) {
+      command.toCharArray(dnsCandidate, sizeof(dnsCandidate));
+      sleepAt = millis() + 100;
+      wakeAt = sleepAt + 1000;
+      http.end();
+      nextRenew = millis() + RENEW_MS;
+      return;
+    }
     if (command == "identify") identifyUntil = millis() + 30000;
     if (command == "restart") restartSoon();
     if (command.startsWith("interval-") && validInterval(command.substring(9))) {
@@ -461,8 +520,12 @@ void setup() {
   if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER || !cycleId[0]) {
     randomSecret().substring(0, 16).toCharArray(cycleId, sizeof(cycleId));
     uptimeBase = 0;
+    dnsCandidate[0] = 0;
+    strcpy(dnsResult, "ready");
   }
   bootId = cycleId;
+  testingDns = parseDns(String(dnsCandidate), trial);
+  dnsCandidate[0] = 0;
   loadConfig();
   if (!storageReady) { reportStatus(); return; }
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
@@ -537,6 +600,7 @@ void loop() {
         WiFi.mode(WIFI_OFF);
         esp_deep_sleep_start();
       }
+      if (dnsCandidate[0] || strcmp(dnsResult, "ready")) ESP.restart();
     }
     if (WiFi.status() == WL_CONNECTED) {
       if (!online) { online = true; reportStatus(); }

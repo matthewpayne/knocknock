@@ -6,6 +6,7 @@
 !/package-lock.json
 !/src/
 !/src/app.js
+!/src/device-dns.js
 !/src/portal.js
 !/src/audit.js
 !/src/denials.js

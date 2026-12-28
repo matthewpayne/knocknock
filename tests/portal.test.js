@@ -701,6 +701,24 @@ async function test() {
     await admin('deviceCommand', {id:'linked', command:'shell'}, 400);
     await admin('deviceCommand', {id:'linked', command:'interval-4'}, 400);
     assert.equal(checkIn(';0')[1].wakeSeconds, 300);
+    const changeDns = command => ({id:'linked', command});
+    const custom = 'dns:custom:192.0.2.1::cloudflare';
+    await admin('deviceCommand', changeDns(custom), 400);
+    checkIn(';4;ready');
+    await user('deviceCommand', changeDns(custom), 403);
+    for (const bad of ['dns:google:::google','dns:custom:999.1.2.3::off','dns:auto:::off\\n','dns:auto:192.0.2.1::off'])
+      await admin('deviceCommand', changeDns(bad), 400);
+    await admin('deviceCommand', changeDns(custom));
+    assert.equal(checkIn(';4;ready')[1].command, custom);
+    assert.equal(checkIn(';4;rollback')[1].command, undefined);
+    checkIn(';4;ready');
+    assert.equal((await device()).dnsOutcome, 'rollback');
+    await admin('deviceCommand', changeDns('dns:google:::off'));
+    assert.equal(checkIn(';4;ready')[1].command, 'dns:google:::off');
+    assert.equal(checkIn(';4;trial')[1].command, undefined);
+    assert.equal((await device()).dnsOutcome, 'trial');
+    checkIn(';4;saved');
+    assert.equal((await device()).dnsOutcome, 'saved');
     await admin('deviceCommand', {id:'linked', command:'interval-2'}, 400);
     for (const hours of [1,4,6,12,24,0]) {
       await admin('deviceCommand', {id:'linked', command:'interval-' + hours});

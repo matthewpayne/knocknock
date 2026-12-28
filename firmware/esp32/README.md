@@ -1,4 +1,4 @@
-# Knocknock ESP32 companion — 0.4.0
+# Knocknock ESP32 companion — 0.5.0
 
 A standalone companion for an ESP32-C3 SuperMini with 4 MB flash. Saves Wi-Fi and
 Knock settings in nonvolatile flash, reconnects after outages and renews the
@@ -111,6 +111,18 @@ is ready. The test requires Automatic with fallback off. A successful lookup
 enables fallback in RAM. Restart to discard it. Save the setting explicitly
 on the setup page to keep it.
 
+### Remote DNS changes
+
+In **Devices → IoT devices**, expand **Owner · Device**, choose **Change DNS**
+and select **Queue DNS test**. The board picks it up on its next successful
+check-in. Two short timer restarts isolate the test from cached DNS and
+restore normal network state afterwards. The test uses the existing API
+hostname, certificate checks and bearer key, with secure fallback disabled.
+The candidate stays in volatile memory until an HTTP 200. Failed tests or
+power loss before saving leave the previous settings in place. The result
+appears on the card after the next successful report. This safeguard applies
+to remote DNS changes. Local setup saves directly.
+
 ## Protecting stored credentials
 
 An unprovisioned board reports **storage=plaintext** on serial. The setup transfer
@@ -149,6 +161,13 @@ After an unsuccessful renewal or without a valid wake header, the board stays aw
 Scheduled wakes preserve the boot identifier and approximate uptime across sleep.
 
 ## Normal operation and status
+
+For live logs, open **pioarduino → Monitor** in VS Code on the board's USB
+port at 115200 baud. Check the firmware version, Wi-Fi profile, DNS resolver,
+clock status and last HTTP status. USB can disappear during deep sleep.
+To keep it awake for an update, press and release RESET, then hold BOOT
+for three seconds as the firmware starts. Setup pauses renewals for up to
+ten minutes. Close the monitor before uploading if the port is busy.
 
 - Tries the saved networks in order, moving on after 30 seconds offline. Renews immediately after startup once Wi-Fi and network time are ready, then
   every **5 minutes** when always connected. Failures retry after **15 minutes**, except unavailable

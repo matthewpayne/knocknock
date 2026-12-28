@@ -67,6 +67,7 @@
  *   method?:string, grantIp?:string, previousIp?:string, until?:number, passkey?:string}} AuditEntry */
 /** @typedef {{digest:string, expires:number, resetMfa:boolean}} RecoveryRecord */
 'use strict';
+const dnsCommand = require('./device-dns');
 
 // #region Dependencies and process-local state
 const fs = require('node:fs'),
@@ -534,7 +535,7 @@ function adminInfo(s, management) {
       const g = effective.length && seen?.until > Date.now() ? seen : undefined;
       const command = k.command?.revision === k.revision ? k.command : undefined;
       const companion = seen?.device && {
-        ...seen.device, boot:undefined, seenAt:seen.seenAt, nextAt:seen.nextAt, ip:seen.ip,
+        ...seen.device, dnsOutcome:seen.dnsOutcome, boot:undefined, seenAt:seen.seenAt, nextAt:seen.nextAt, ip:seen.ip,
         command: command && {action:command.action, until:command.until,
           sentAt:seen.sentId === command.id ? seen.sentAt : undefined},
       };
@@ -1162,12 +1163,14 @@ function adminAction(s, b, ip, session, key, res) {
     }
     case 'deviceCommand': {
       const interval = typeof b.command === 'string' && /^interval-(0|1|4|6|12|24)$/.test(b.command);
-      check(interval || ['identify','restart','cancel'].includes(b.command), 'Unsupported device command');
+      const changeDns = dnsCommand(b.command);
+      check(changeDns || interval || ['identify','restart','cancel'].includes(b.command), 'Unsupported device command');
       const config = read('config');
       const k = config.users.find(x => x.name === b.id);
       check(k, 'Unknown device');
       const grant = read('authorizations').find(g => g.digest === k.digest && g.revision === k.revision);
       check(grant?.device, 'Wait for a device check-in');
+      check(!changeDns || grant.device.dnsResult, 'Update the device firmware first');
       check(!interval || grant.device.hours !== undefined, 'Update the device firmware first');
       const pending = k.command && k.command.revision === k.revision &&
         k.command.until > now && k.command.id !== grant.sentId;
@@ -1181,7 +1184,7 @@ function adminAction(s, b, ip, session, key, res) {
       }
       write('config', validate(config));
       subject = k.name;
-      audit.method = b.command;
+      audit.method = changeDns ? 'Test DNS · ' + b.command.split(':')[1] : b.command;
       break;
     }
     case 'editKey': {
