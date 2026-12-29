@@ -1,4 +1,4 @@
-# Knocknock ESP32 companion — 0.5.0
+# Knocknock ESP32 companion — 0.6.1
 
 A standalone companion for an ESP32-C3 SuperMini with 4 MB flash. Saves Wi-Fi and
 Knock settings in nonvolatile flash, reconnects after outages and renews the
@@ -111,6 +111,20 @@ is ready. The test requires Automatic with fallback off. A successful lookup
 enables fallback in RAM. Restart to discard it. Save the setting explicitly
 on the setup page to keep it.
 
+### Add a backup Wi-Fi network
+
+Use [Add Wi-Fi network](../../docs/PORTALS.md#add-a-wi-fi-network-remotely)
+while the board can still reach Knocknock. The board accepts one new 2.4 GHz
+profile per command, up to four. It keeps the current connection and profile
+order. Wait for the result before moving it. The new network can be out of
+range when you save it. The board cannot verify its password until it connects.
+
+The browser encrypts both fields with AES-256-GCM using a key derived from the
+device setup password. The board validates the encrypted record and rejects
+duplicates before writing. Storage protection follows the board's existing
+hardware key configuration. Upgrade the server before the board so it can
+read the new telemetry fields.
+
 ### Remote DNS changes
 
 In **Devices → IoT devices**, expand **Owner · Device**, choose **Change DNS**
@@ -152,7 +166,9 @@ record only. It does not enable full flash encryption or secure boot.
 
 Choose **Always connected** (default) or deep sleep every 1, 4, 6, 12 or 24 hours.
 In **Devices → IoT devices**, select **Queue schedule**. The next successful
-check-in delivers the change. The following report confirms the saved schedule.
+check-in delivers the change. Firmware 0.6.1 checks in again after three seconds
+to confirm the saved schedule before sleeping. In the USB monitor,
+`interval=0h` means always connected.
 The server shortens sleep to leave 20 minutes before grant expiry. A 24-hour
 grant therefore permits up to 23 hours 40 minutes between check-ins.
 While asleep the board cannot detect IP changes or receive commands.

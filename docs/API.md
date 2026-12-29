@@ -44,6 +44,16 @@ A valid bearer key and all normal access checks are still required. Invalid or
 missing telemetry gives an ordinary renewal without any command. Reported data
 is informational and grants no permissions.
 
+Firmware 0.6.0 adds two trailing telemetry fields for the saved profile count
+(1–4) and Wi-Fi result (`ready`, `added`, `duplicate`, `invalid`, `full` or
+`failed`). Version 0.6.1 moves these two fields to `X-Knock-Wifi-Status`
+(e.g. `2;ready`) to keep schedule reporting compatible with older servers.
+Forward this request header unchanged. Both formats are accepted.
+The `wifi-add` command carries an encrypted profile in the
+`X-Knock-Wifi` response header. Forward this header unchanged and exclude it
+from proxy logs. The encrypted profile is omitted from the JSON response.
+The board reports the result on a follow-up check-in before resuming its schedule.
+
 A successful check-in may return `identify` or `restart` in the response header
 and JSON `command` field. The server binds commands to a single key revision
 and marks them sent before replying. See [IoT devices](PORTALS.md#iot-devices).

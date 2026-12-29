@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Distinguish requested and reported schedules. ESP32 firmware 0.6.1 confirms schedule changes promptly and preserves check-ins with older servers.
+
+- Queue an encrypted backup Wi-Fi profile from Devices without disconnecting the ESP32. Firmware 0.6.0 reports saved profile counts and command results.
+
 - Collapse IoT details under owner-first headings. Queue DNS changes from Devices with automatic rollback on failed check-in (ESP32 firmware 0.5.0).
 
 - Schedule ESP32-C3 deep sleep from Knocknock Admin. Adjust check-in alerts and pending commands to the expected wake time. Default Automatic DNS to Cloudflare HTTPS fallback for new and legacy profiles without saved DNS preferences.

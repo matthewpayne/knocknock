@@ -15,9 +15,10 @@
 #include "resolver.h"
 #include "vault.h"
 #include <mbedtls/base64.h>
+#include <mbedtls/pkcs5.h>
 #include <mbedtls/gcm.h>
 
-constexpr char VERSION[] = "0.5.0";
+constexpr char VERSION[] = "0.6.1";
 constexpr int BUTTON = 9, LED = 8; // SuperMini: BOOT and active-low blue LED.
 constexpr uint32_t SETUP_MS = 600000, RENEW_MS = 300000, RETRY_MS = 900000;
 Preferences prefs;
@@ -165,6 +166,43 @@ void loadConfig() {
     storageReady = false;
     settings = Settings();
   }
+}
+
+// Append only. Never disconnect or replace a working profile to test a backup.
+const char *wifiResult = "ready";
+const char *appendNetwork(const String &payload) {
+  if (settings.count >= 4) return "full";
+  if (payload.length() > 196) return "invalid";
+  uint8_t bytes[147], key[32], clear[102] = {};
+  size_t size = 0;
+  if (mbedtls_base64_decode(bytes, sizeof(bytes), &size, (const uint8_t*)payload.c_str(),
+      payload.length()) || size < 58 || size > 145) return "invalid";
+  // Browser envelope: 16-byte salt, 12-byte IV, ciphertext, 16-byte tag.
+  const size_t length = size - 44;
+  const uint8_t context[] = "Knocknock/wifi/v1";
+  int error = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
+    (const uint8_t*)settings.password.c_str(), settings.password.length(),
+    bytes, 16, 100000, sizeof(key), key);
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
+  if (!error) error = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 256);
+  mbedtls_platform_zeroize(key, sizeof(key));
+  if (!error) error = mbedtls_gcm_auth_decrypt(&ctx, length, bytes + 16, 12,
+    context, sizeof(context) - 1, bytes + 28 + length, 16, bytes + 28, clear);
+  mbedtls_gcm_free(&ctx);
+  if (error || memchr(clear, 0, length)) return "invalid";
+  String record((const char*)clear);
+  mbedtls_platform_zeroize(clear, sizeof(clear));
+  Settings next = settings;
+  int at = 0, index = next.count;
+  if (!readField(record, at, next.names[index]) || !readField(record, at, next.passwords[index]) ||
+      at != (int)length || next.passwords[index].length() < 8) return "invalid";
+  for (int i = 0; i < index; ++i) if (next.names[i] == next.names[index]) return "duplicate";
+  ++next.count;
+  if (!validSettings(next)) return "invalid";
+  if (!saveSettings(next, false)) return "failed";
+  settings = next;
+  return "added";
 }
 
 // The random AES key is available only over physical USB during this setup window.
@@ -460,13 +498,15 @@ void renew() {
     return;
   }
   // Report only bounded device data. Keep local addresses, SSIDs and credentials private.
-  const char *responseFields[] = {"X-Knock-Command", "X-Knock-Wake-Seconds"};
-  http.collectHeaders(responseFields, 2);
+  const char *responseFields[] = {"X-Knock-Command", "X-Knock-Wake-Seconds", "X-Knock-Wifi"};
+  http.collectHeaders(responseFields, 3);
   String info = String("c3-v1;") + VERSION + ";" + String(uptimeBase + esp_timer_get_time() / 1000000LL) +
     ";" + String(WiFi.RSSI()) + ";" + String(network + 1) + ";" + settings.dns.mode + ";" +
     settings.dns.fallback + ";" + (vault::slot >= 0 ? "hardware" : "plain") + ";" + bootId + ";" + String(settings.hours);
   info += ";";
   info += testingDns ? "trial" : dnsResult;
+  // Keep c3-v1 readable by servers that predate Wi-Fi commands.
+  http.addHeader("X-Knock-Wifi-Status", String(settings.count) + ";" + wifiResult);
   http.addHeader("X-Knock-Device", info);
   http.addHeader("Authorization", "Bearer " + settings.key);
   lastHttp = http.POST("");
@@ -481,6 +521,15 @@ void renew() {
   if (renewed) {
     strcpy(dnsResult, "ready");
     const String command = http.header("X-Knock-Command");
+    wifiResult = "ready";
+    if (command == "wifi-add") {
+      String payload = http.header("X-Knock-Wifi");
+      http.end();
+      wifiResult = appendNetwork(payload);
+      Serial.printf("Add Wi-Fi profile: %s\n", wifiResult);
+      nextRenew = millis() + 3000; // Report the result before sleeping.
+      return;
+    }
     Resolver candidate;
     if (parseDns(command, candidate)) {
       command.toCharArray(dnsCandidate, sizeof(dnsCandidate));
@@ -495,7 +544,15 @@ void renew() {
     if (command.startsWith("interval-") && validInterval(command.substring(9))) {
       Settings next = settings;
       next.hours = command.substring(9).toInt();
-      if (next.hours != settings.hours && saveSettings(next, false)) settings.hours = next.hours;
+      http.end();
+      const bool saved = next.hours == settings.hours || saveSettings(next, false);
+      if (saved) settings.hours = next.hours;
+      Serial.printf("Schedule %s, interval=%dh\n", saved ? "confirmed" : "save failed", settings.hours);
+      // Report the persisted interval before sleeping. The follow-up response
+      // supplies a fresh wake delay for the actual schedule, even on failure.
+      wakeAt = sleepAt = 0;
+      nextRenew = millis() + 3000;
+      return;
     }
     const String wake = http.header("X-Knock-Wake-Seconds");
     long seconds = wake.toInt();
