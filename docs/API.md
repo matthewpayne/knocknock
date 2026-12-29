@@ -54,6 +54,14 @@ The `wifi-add` command carries an encrypted profile in the
 from proxy logs. The encrypted profile is omitted from the JSON response.
 The board reports the result on a follow-up check-in before resuming its schedule.
 
+Firmware 0.7.0 uses `X-Knock-Settings` in both directions. Forward it unchanged
+and exclude it from logs. A normal request includes a result and encrypted
+preview separated by a semicolon. The `settings` command carries the encrypted
+edit in the response header. A request marked `trial` checks authentication
+and access policy without moving the active grant or consuming a queued
+command. Success requires HTTP 200 and the response marker `verified`.
+The next normal request reports `saved`, `rollback` or `invalid`.
+
 A successful check-in may return `identify` or `restart` in the response header
 and JSON `command` field. The server binds commands to a single key revision
 and marks them sent before replying. See [IoT devices](PORTALS.md#iot-devices).

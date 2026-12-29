@@ -1,4 +1,4 @@
-# Knocknock ESP32 companion — 0.6.1
+# Knocknock ESP32 companion — 0.7.0
 
 A standalone companion for an ESP32-C3 SuperMini with 4 MB flash. Saves Wi-Fi and
 Knock settings in nonvolatile flash, reconnects after outages and renews the
@@ -111,7 +111,23 @@ is ready. The test requires Automatic with fallback off. A successful lookup
 enables fallback in RAM. Restart to discard it. Save the setting explicitly
 on the setup page to keep it.
 
-### Add a backup Wi-Fi network
+### Edit settings and Wi-Fi priority
+
+Upgrade Knocknock first. After the board checks in, use
+[Edit device](../../docs/PORTALS.md#edit-a-device) to adjust the full configuration
+in one save. **Move up** and **Move down** also work during initial setup.
+The board shares an encrypted preview containing network names, the destination,
+the local username, custom DNS addresses, certificate type and a settings
+fingerprint. Passwords, API keys and certificate contents are excluded.
+
+The board stages an encrypted update in NVS and consumes it once on restart.
+It checks the fingerprint before using saved passwords by original slot. It
+tries each network for up to 30 seconds. A verified HTTPS check-in saves the
+candidate, then the board restarts normally. A failed trial boots the previous
+configuration. When changing DNS servers, the test disables secure fallback.
+Use a strong, unique setup password and protect configuration backups.
+
+### Older firmware · add a backup Wi-Fi network
 
 Use [Add Wi-Fi network](../../docs/PORTALS.md#add-a-wi-fi-network-remotely)
 while the board can still reach Knocknock. The board accepts one new 2.4 GHz
@@ -125,7 +141,7 @@ duplicates before writing. Storage protection follows the board's existing
 hardware key configuration. Upgrade the server before the board so it can
 read the new telemetry fields.
 
-### Remote DNS changes
+### Older firmware · remote DNS changes
 
 In **Devices → IoT devices**, expand **Owner · Device**, choose **Change DNS**
 and select **Queue DNS test**. The board picks it up on its next successful
@@ -165,7 +181,7 @@ record only. It does not enable full flash encryption or secure boot.
 ## Check-in schedule
 
 Choose **Always connected** (default) or deep sleep every 1, 4, 6, 12 or 24 hours.
-In **Devices → IoT devices**, select **Queue schedule**. The next successful
+Select **Edit device → Unlock settings** on 0.7.0 or **Queue schedule** on older boards. The next successful
 check-in delivers the change. Firmware 0.6.1 checks in again after three seconds
 to confirm the saved schedule before sleeping. In the USB monitor,
 `interval=0h` means always connected.

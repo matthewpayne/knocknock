@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rename devices and API keys independently without rotating credentials. Edit multiple settings and Wi-Fi priorities in one encrypted update with ESP32 firmware 0.7.0.
+
 - Distinguish requested and reported schedules. ESP32 firmware 0.6.1 confirms schedule changes promptly and preserves check-ins with older servers.
 
 - Queue an encrypted backup Wi-Fi profile from Devices without disconnecting the ESP32. Firmware 0.6.0 reports saved profile counts and command results.

@@ -84,7 +84,7 @@ const challenges = new Map();
 const adminChallenges = new Map();
 const OTP = require('otpauth'),
   QR = require('qrcode');
-const { wifiEnvelope, dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
+const { settingsEnvelope, wifiEnvelope, dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
 const day = 86400000,
   minute = 60000;
 const id = () => crypto.randomBytes(16).toString('hex');
@@ -534,12 +534,16 @@ function adminInfo(s, management) {
       const seen = grants.find(x => x.digest === k.digest && x.revision === k.revision);
       const g = effective.length && seen?.until > Date.now() ? seen : undefined;
       const command = k.command?.revision === k.revision ? k.command : undefined;
-      const companion = seen?.device && {
-        ...seen.device, wifiOutcome:seen.wifiOutcome, dnsOutcome:seen.dnsOutcome, boot:undefined, seenAt:seen.seenAt, nextAt:seen.nextAt, ip:seen.ip,
+      // Permission changes retire the old grant immediately. Keep only the
+      // last report visible so a combined edit can still be cancelled.
+      const report = seen || (command?.action === 'settings' && command.until > Date.now() &&
+        grants.find(x => x.digest === k.digest));
+      const companion = report?.device && {
+        ...report.device, editOutcome:report.editOutcome, wifiOutcome:report.wifiOutcome, dnsOutcome:report.dnsOutcome, boot:undefined, seenAt:report.seenAt, nextAt:report.nextAt, ip:report.ip,
         command: command && {action:command.action, until:command.until,
-          sentAt:seen.sentId === command.id ? seen.sentAt : undefined},
+          sentAt:report.sentId === command.id ? report.sentAt : undefined},
       };
-      return { name:k.name, apps:k.apps, uid:k.uid, inherit:k.inherit, effective,
+      return { name:k.name, deviceName:k.deviceName || k.name, apps:k.apps, uid:k.uid, inherit:k.inherit, effective,
         owner:domains.owner(s,k), ip:g?.ip, until:g?.until, companion };
     }),
   };
@@ -1169,7 +1173,8 @@ function adminAction(s, b, ip, session, key, res) {
       const config = read('config');
       const k = config.users.find(x => x.name === b.id);
       check(k, 'Unknown device');
-      const grant = read('authorizations').find(g => g.digest === k.digest && g.revision === k.revision);
+      const cancellingEdit = b.command === 'cancel' && k.command?.action === 'settings';
+      const grant = read('authorizations').find(g => g.digest === k.digest && (cancellingEdit || g.revision === k.revision));
       check(grant?.device, 'Wait for a device check-in');
       if (addWifi) {
         check(grant.device.profiles, 'Update the device firmware first');
@@ -1194,14 +1199,45 @@ function adminAction(s, b, ip, session, key, res) {
       audit.method = changeDns ? 'Test DNS · ' + b.command.split(':')[1] : b.command;
       break;
     }
+    case 'editDevice':
     case 'editKey': {
       const config = read('config');
       const k = config.users.find(k=>k.name===b.id);
       check(k,'Unknown key');
-      delete k.command;
-      Object.assign(k,domains.permission(s,b),{revision:id()});
+      const name = b.name === undefined ? k.name : text(b.name,48);
+      check(valid(name) && !config.users.some(other => other !== k && other.name === name),
+        'Choose a unique API key name using letters, numbers, hyphens or underscores');
+      const grant = read('authorizations').find(g => g.digest === k.digest && g.revision === k.revision);
+      const edit = action === 'editDevice';
+      if (edit) {
+        check(grant?.device, 'Refresh the device list before editing');
+        const label = text(b.deviceName,64);
+        check(label && !/[\x00-\x1f]/.test(label), 'Enter a device name');
+        k.deviceName = label;
+      } else if (name !== k.name && grant?.device && !k.deviceName) k.deviceName = k.name;
+      const oldName = k.name;
+      k.name = name;
+      const access = domains.permission(s,b);
+      const changed = access.uid !== (k.uid || '') || access.inherit !== !!k.inherit ||
+        JSON.stringify([...access.apps].sort()) !== JSON.stringify([...k.apps].sort());
+      if (b.payload !== undefined) {
+        check(edit && grant?.device?.preview && settingsEnvelope(b.payload), 'Invalid encrypted settings');
+        check(!k.command || k.command.revision !== k.revision || k.command.until <= now ||
+          k.command.id === grant.sentId, 'Cancel the pending command first');
+        check(domains.scopes(s,access).length, 'Device permissions suspended');
+      }
+      if (changed) {
+        delete k.command;
+        Object.assign(k, access, {revision:id()});
+      }
+      if (b.payload !== undefined) {
+        k.command = {id:id(), action:'settings', payload:b.payload, revision:k.revision,
+          until:Math.max(now, grant.nextAt || now) + 60 * minute};
+      }
       write('config',validate(config));
       subject = k.name;
+      audit.method = [oldName !== name && 'Renamed from ' + oldName, changed && 'Permissions updated',
+        b.payload && 'Settings queued'].filter(Boolean).join(' · ') || 'Details saved';
       break;
     }
     case 'key': {

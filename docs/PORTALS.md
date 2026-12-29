@@ -127,7 +127,40 @@ firmware, DNS and storage are self-reported. Knocknock records the source IP and
 time. A check-in becomes overdue 10 minutes after its expected time. That can mean blocked access,
 a network outage or a powered-off board. Grant expiry is independent of this status.
 
-On firmware 0.4.0 or newer, choose **Always connected** (five minutes) or deep
+### Edit a device
+
+Open **Devices → IoT devices → Edit device**. Give the device a display name
+and edit its API key name independently. **Use device name for key** copies
+the name, replacing spaces and unsupported characters with hyphens. Key names
+must be unique and can contain up to 48 letters, numbers, underscores or
+hyphens. You can also rename a key under **API keys → Edit**. Renaming
+preserves the bearer token and current grant.
+
+After firmware 0.7.0 checks in, enter the current device setup password and
+select **Unlock settings**. The browser decrypts the device's last settings
+report locally. Change any combination of the following before selecting
+**Save changes** once.
+
+- Move networks up or down in priority order. Keep one to four distinct
+  networks. Blank passwords stay attached to their original names. New or
+  renamed networks need a password. Keep a known working network on the list.
+- Set the schedule, DNS provider, fallback, local username and setup password.
+  Changing the setup password also changes the setup Wi-Fi password.
+- Keep or replace the root CA and bearer key. A different destination requires
+  a different key. After switching keys, look for confirmation under the new
+  key. Its permissions apply. The old key remains valid until revoked.
+
+Names and permissions apply immediately. Changed permissions end the current
+grant. The board receives one encrypted update at the next authorized check-in,
+restarts and tests the connection. It tries Wi-Fi in order. One working
+connection is enough, so other profiles may remain untested. A failed test
+restores the previous board settings. It cannot undo an administrator's
+permission changes. Select **Refresh** for the result. If a local change made
+the edit stale, unlock the latest report and try again.
+
+### Schedule and commands
+
+On firmware 0.4 through 0.6, choose **Always connected** (five minutes) or deep
 sleep every 1, 4, 6, 12 or 24 hours. Select **Queue schedule** to change it at
 the next successful check-in. Use **Refresh** to compare **Last reported** with **Requested**.
 Firmware 0.6.1 checks in again after three seconds to confirm the saved
@@ -144,7 +177,7 @@ the grant invalidates the pending command. Firmware installation remains local.
 
 ### Add a Wi-Fi network remotely
 
-After firmware 0.6.0 checks in, expand **Devices → IoT devices → Owner · Device**
+On firmware 0.6.x, expand **Devices → IoT devices → Owner · Device**
 and select **Add Wi-Fi network**. Enter the 2.4 GHz network name, Wi-Fi password
 and the device setup password chosen during provisioning. Select **Queue network**.
 Your browser encrypts the profile before submitting it. Use HTTPS and a strong,
@@ -160,8 +193,7 @@ If the device is already offline, it cannot receive the command.
 
 ### Change DNS remotely
 
-Expand the device and choose **Change DNS** after firmware 0.5.0 has checked
-in. Choose Automatic, Cloudflare, Google or Custom. For Custom, enter a primary
+On firmware 0.5 and 0.6, expand the device and choose **Change DNS**. Choose Automatic, Cloudflare, Google or Custom. For Custom, enter a primary
 IPv4 resolver and optionally a secondary one. Automatic and Custom also let
 you choose a secure fallback. Select **Queue DNS test**.
 
