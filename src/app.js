@@ -180,19 +180,32 @@ function manage(op,name,apps) {
 // #endregion
 
 // #region Renewal and ForwardAuth
+// Only canonical, bounded ciphertext is eligible for the Wi-Fi response header.
+function wifiEnvelope(value) {
+  if (typeof value !== 'string' || value.length < 80 || value.length > 196) return false;
+  const blob = Buffer.from(value,'base64');
+  return blob.length >= 58 && blob.length <= 145 && blob.toString('base64') === value;
+}
+
 // Treat telemetry as untrusted metadata. It never provides credentials or permissions.
-function companionInfo(value) {
+function companionInfo(value, wifiStatus) {
   if (typeof value !== 'string' || value.length > 128) return;
-  const fields = /^c3-v1;(\d{1,3}\.\d{1,3}\.\d{1,3});(\d{1,10});(-?\d{1,3});([1-4]);(auto|custom|google|cloudflare);(off|google|cloudflare);(plain|hardware);([a-f0-9]{16})(?:;(0|1|4|6|12|24)(?:;(ready|trial|saved|rollback))?)?$/.exec(value);
+  const fields = /^c3-v1;(\d{1,3}\.\d{1,3}\.\d{1,3});(\d{1,10});(-?\d{1,3});([1-4]);(auto|custom|google|cloudflare);(off|google|cloudflare);(plain|hardware);([a-f0-9]{16})(?:;(0|1|4|6|12|24)(?:;(ready|trial|saved|rollback)(?:;([1-4]);(ready|added|duplicate|invalid|failed|full))?)?)?$/.exec(value);
   if (!fields || +fields[3] < -127 || +fields[3] > 0) return;
   const [, firmware, uptime, signal, profile, dns, fallback, storage, boot, hours, dnsResult] = fields;
-  return { firmware, uptime:+uptime, signal:+signal, profile:+profile, dns, fallback, storage, boot, dnsResult, ...(hours === undefined ? {} : {hours:+hours}) };
+  // Accept the original 0.6.0 inline extension as well as the separate header.
+  const wifi = typeof wifiStatus === 'string' && dnsResult &&
+    /^([1-4]);(ready|added|duplicate|invalid|failed|full)$/.exec(wifiStatus);
+  const profiles = fields[11] ?? wifi?.[1], wifiResult = fields[12] ?? wifi?.[2];
+  if (profiles && +profile > +profiles) return;
+  return { firmware, uptime:+uptime, signal:+signal, profile:+profile, dns, fallback, storage, boot, dnsResult, ...(profiles ? {profiles:+profiles, wifiResult} : {}), ...(hours === undefined ? {} : {hours:+hours}) };
 }
 
 function describeRenewal(previous, now, ip, device) {
   const events = [];
   const previousAt = previous?.seenAt;
   const gapMs = previousAt === undefined ? undefined : now - previousAt;
+  if (device?.wifiResult && device.wifiResult !== 'ready') events.push('Wi-Fi profile · ' + device.wifiResult);
   if (device?.dnsResult === 'saved') events.push('DNS settings saved');
   if (device?.dnsResult === 'rollback') events.push('DNS test failed · previous settings retained');
   if (!previous) events.push('First authorization');
@@ -263,7 +276,7 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({}),audi
     const until=now+settings.authorization_hours*3600000;
     // A renewal moves one key to a new IP. Other keys retain independent grants.
     const previous = grants.find(g => g.digest === k.digest && g.revision === k.revision);
-    const device = companionInfo(headers['x-knock-device']);
+    const device = companionInfo(headers['x-knock-device'], headers['x-knock-wifi-status']);
     const details = describeRenewal(previous, now, ip, device);
     // Keep a recent observation after expiry. ForwardAuth still checks until.
     const currentKeys = new Set(users.map(user => user.digest));
@@ -275,16 +288,21 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({}),audi
     if (previous?.sentId) {
       grant.sentId = previous.sentId;
       grant.sentAt = previous.sentAt;
+      if (previous.sentId === command?.id && command.action === 'wifi-add') {
+        grant.wifiOutcome = device.wifiResult && device.wifiResult !== 'ready' ? device.wifiResult : previous.wifiOutcome;
+      }
       if (previous.sentId === command?.id && dnsCommand(command.action)) {
         grant.dnsOutcome = device.dnsResult === 'ready' ? previous.dnsOutcome : device.dnsResult;
       }
     }
     if (command && device.dnsResult !== 'trial' && command.until > now && command.revision === k.revision &&
         previous?.sentId !== command.id && (['identify','restart'].includes(command.action) ||
+          (command.action === 'wifi-add' && device.profiles < 4 && wifiEnvelope(command.payload)) ||
           (device.dnsResult && dnsCommand(command.action)) ||
           (device.hours !== undefined && /^interval-(0|1|4|6|12|24)$/.test(command.action)))) {
       // Mark delivery before sending. Lost responses must never cause repeated restarts.
       response.command = command.action;
+      if (command.action === 'wifi-add') response.wifiPayload = command.payload;
       grant.sentAt = now;
       grant.sentId = command.id;
     }
@@ -292,7 +310,7 @@ function engine(clock=Date.now,portalAllowed=()=>false,portalState=()=>({}),audi
       const hours = response.command?.startsWith('interval-') ? Number(response.command.slice(9)) : device.hours;
       // Leave time for a retry without extending the authorization.
       response.wakeSeconds = hours ? Math.min(hours * 3600, settings.authorization_hours * 3600 - 1200) : 300;
-      grant.nextAt = now + (dnsCommand(response.command) || device.dnsResult === 'trial' ? 300 : response.wakeSeconds) * 1000;
+      grant.nextAt = now + (response.command === 'wifi-add' || dnsCommand(response.command) || device.dnsResult === 'trial' ? 300 : response.wakeSeconds) * 1000;
     }
     next.push(grant);
     write('authorizations',next); grants=next;
@@ -342,6 +360,11 @@ function serve() {
         const ip=client(req.socket.remoteAddress,await dns.resolve4(proxy),req.headers['x-forwarded-for']);
         if(admin||(!verify&&req.url!=='/api/v1/knock'))return await portal.handle(req,res,admin,ip,proxy);
         const [code,body]=route(verify,req.method,req.url,req.headers,ip);
+        if (body?.wifiPayload) {
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Knock-Wifi', body.wifiPayload);
+          delete body.wifiPayload;
+        }
         if (body?.wakeSeconds) res.setHeader('X-Knock-Wake-Seconds', body.wakeSeconds);
         if (body?.command) res.setHeader('X-Knock-Command', body.command);
         res.writeHead(code); res.end(body?JSON.stringify(body):'');
@@ -356,7 +379,7 @@ function serve() {
 // #endregion
 
 // #region Exports and CLI dispatch
-module.exports={engine,hash,write,client,read,initialize,effective,manage,dir,valid,permanentRules,validate};
+module.exports={wifiEnvelope,engine,hash,write,client,read,initialize,effective,manage,dir,valid,permanentRules,validate};
 if(require.main===module) {
   const [op,name,...apps]=process.argv.slice(2);
   if(!op) serve();

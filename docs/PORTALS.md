@@ -129,7 +129,9 @@ a network outage or a powered-off board. Grant expiry is independent of this sta
 
 On firmware 0.4.0 or newer, choose **Always connected** (five minutes) or deep
 sleep every 1, 4, 6, 12 or 24 hours. Select **Queue schedule** to change it at
-the next successful check-in. Refresh after the following check-in to confirm.
+the next successful check-in. Use **Refresh** to compare **Last reported** with **Requested**.
+Firmware 0.6.1 checks in again after three seconds to confirm the saved
+schedule. Earlier versions can take another full interval to confirm.
 The server schedules wake-up at least 20 minutes before grant expiry. An IP
 change while asleep must wait for the next check-in or a manual reset.
 
@@ -139,6 +141,22 @@ after queuing or the next expected check-in, whichever is later. Choose **Cancel
 response once. Confirm a restart by checking uptime at the next check-in. A
 lost response is never retried automatically. Changing key permissions or revoking
 the grant invalidates the pending command. Firmware installation remains local.
+
+### Add a Wi-Fi network remotely
+
+After firmware 0.6.0 checks in, expand **Devices → IoT devices → Owner · Device**
+and select **Add Wi-Fi network**. Enter the 2.4 GHz network name, Wi-Fi password
+and the device setup password chosen during provisioning. Select **Queue network**.
+Your browser encrypts the profile before submitting it. Use HTTPS and a strong,
+unique device setup password. The encrypted command can remain in configuration
+and backups after delivery.
+
+Keep the device on a working network until the card confirms **Saved as a backup**.
+The device adds the profile at the end of its list without switching networks.
+This confirms storage only. Check the active profile after moving the board to
+verify connectivity. Duplicate names are rejected. The button disappears once
+all four slots are occupied. Use local provisioning to replace existing profiles.
+If the device is already offline, it cannot receive the command.
 
 ### Change DNS remotely
 

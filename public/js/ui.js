@@ -698,6 +698,25 @@ function wifiFields(index) {
     (index > 1 ? btn('Remove network', 'removeWifi') : '') + '</fieldset>';
 }
 
+// Only the board and the operator know the device setup password.
+async function encryptNetwork(fd) {
+  if (!globalThis.crypto?.subtle) throw Error('Use HTTPS to add a network.');
+  const enc = new TextEncoder();
+  const ssid = fd.get('ssid'), wifi = fd.get('wifi'), password = fd.get('setupPassword');
+  const n = enc.encode(ssid).length, p = enc.encode(wifi).length;
+  if (!n || n > 32 || p < 8 || p > 63 || (ssid + wifi).includes('\0'))
+    throw Error('Use a Wi-Fi name of 1–32 bytes and password of 8–63 bytes.');
+  if (!/^[ -~]{12,63}$/.test(password)) throw Error('Check the device setup password.');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const base = await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);
+  const key = await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:100000},
+    base,{name:'AES-GCM',length:256},false,['encrypt']);
+  const sealed = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('Knocknock/wifi/v1')},
+    key,enc.encode(n + ':' + ssid + p + ':' + wifi));
+  return btoa(String.fromCharCode(...salt,...iv,...new Uint8Array(sealed)));
+}
+
 function resolverFields(mode = 'auto', fallbackDns = 'cloudflare') {
   return '<h3>DNS resolution</h3>' +
     select('API hostname resolver', 'dnsMode', mode, {
@@ -1018,26 +1037,39 @@ function companionCard(key) {
   const pending = command && !command.sentAt && command.until > now;
   const overdue = now >= (c.nextAt ?? c.seenAt + 300000) + 600000;
   const label = !key.effective.length ? 'Suspended' : overdue ? 'Overdue' : 'Recent check-in';
+  const requested = command?.action.startsWith('interval-') ? Number(command.action.slice(9)) : undefined;
+  const awaiting = requested !== undefined && command.sentAt && c.seenAt <= command.sentAt;
   const dnsChange = command?.action.startsWith('dns:');
   const expanded = [...root.querySelectorAll('details.companion[open]')].some(el => el.dataset.key === key.name);
   return '<details class="companion" data-key="' + esc(key.name) + '"' + (expanded ? ' open' : '') + '>' +
     '<summary><strong>' + esc((key.owner || 'Independent') + ' · ' + key.name) + '</strong> ' +
     badge(label, overdue || !key.effective.length ? 'review' : 'ok') +
-    (pending ? ' · Command queued' : '') +
+    (pending ? ' · Command queued' : awaiting ? ' · Awaiting schedule confirmation' : '') +
     '<br><small>Last check-in ' + esc(when(c.seenAt) + ' · ' + c.ip) + '</small></summary>' +
     row('ESP32-C3 · firmware ' + c.firmware, 'Uptime at check-in ' + elapsed(c.uptime) +
-      ' · Wi-Fi ' + c.signal + ' dBm · Profile ' + c.profile) +
+      ' · Wi-Fi ' + c.signal + ' dBm · Profile ' + c.profile + (c.profiles ? ' · ' + c.profiles + '/4 networks saved' : '')) +
+    (c.profiles && c.profiles < 4 && !pending && key.effective.length ?
+      btn('Add Wi-Fi network','deviceWifi',key.name) : '') +
     row('DNS · ' + c.dns, 'Secure fallback ' + c.fallback + ' · Settings ' +
       (c.storage === 'hardware' ? 'encrypted with hardware key' : 'unencrypted')) +
     row('Applications', (key.effective.join(', ') || 'None') +
       (key.until ? ' · Grant expires ' + when(key.until) : ' · No active grant')) +
-    (c.hours !== undefined ? row(schedules[c.hours], 'Next check-in expected ' + when(c.nextAt)) +
-      (!pending && key.effective.length ? scheduleSelect(c.hours) + btn('Queue schedule','scheduleDevice',key.name) : '') : '') +
-    (dnsChange ? row('DNS test · ' + command.action.split(':')[1], !command.sentAt ?
+    (c.hours !== undefined ? row('Last reported · ' + schedules[c.hours], 'Next check-in expected ' + when(c.nextAt)) +
+      (!pending && key.effective.length ? scheduleSelect(awaiting ? requested : c.hours) + btn('Queue schedule','scheduleDevice',key.name) : '') : '') +
+    (command?.action === 'wifi-add' ? row('Add Wi-Fi network', !command.sentAt ?
+      (pending ? 'Queued until ' : 'Expired ') + when(command.until) :
+      ({added:'Saved as a backup · connection untested',duplicate:'Already saved · unchanged',
+        full:'All four slots are in use',invalid:'Rejected · check the device setup password and network details',
+        failed:'Could not save on device'}[c.wifiOutcome] || 'Sent · awaiting confirmation')) :
+    dnsChange ? row('DNS test · ' + command.action.split(':')[1], !command.sentAt ?
       (pending ? 'Queued until ' : 'Expired ') + when(command.until) :
       ({trial:'Testing connection',saved:'Saved on device',rollback:'Test failed · previous DNS retained'}[c.dnsOutcome] ||
         'Sent · awaiting confirmation')) :
-    command ? row('Command · ' + (command.action.startsWith('interval-') ? schedules[command.action.slice(9)] : command.action), command.sentAt ? 'Sent ' + when(command.sentAt) :
+    requested !== undefined ? row('Requested · ' + schedules[requested],
+      !command.sentAt ? (pending ? 'Queued for next check-in · expires ' : 'Expired ') + when(command.until) :
+      awaiting ? 'Sent · refresh after the device checks in again' :
+      c.hours === requested ? 'Confirmed by device ' + when(c.seenAt) : 'Device reported a different schedule · check the device log') :
+    command ? row('Command · ' + command.action, command.sentAt ? 'Sent ' + when(command.sentAt) :
       (pending ? 'Queued until ' : 'Expired ') + when(command.until)) : '') +
     '<div class="actions">' + (pending ? btn('Cancel command','cancelDevice',key.name) :
       key.effective.length ? (c.dnsResult ? btn('Change DNS','deviceDns',key.name) : '') + btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
@@ -2260,6 +2292,15 @@ document.addEventListener('submit', async (e) => {
   button.disabled = true;
   if (passkeyButton) passkeyButton.disabled = true;
   try {
+    if (action === 'deviceWifi') {
+      const payload = await encryptNetwork(fd);
+      if (!f.isConnected || !dialog.open) return;
+      await api('deviceCommand', {id:f.dataset.id, command:'wifi-add', payload});
+      f.reset();
+      dialog.close();
+      await refresh();
+      return notice('Wi-Fi network queued for next check-in');
+    }
     if (action === 'deviceDns') {
       await api('deviceCommand', {id:f.dataset.id, command:['dns', ...resolverValues(fd)].join(':')});
       dialog.close();
@@ -2495,6 +2536,17 @@ document.addEventListener('click', async (e) => {
       await api('deviceCommand', {id, command});
       await refresh();
       return notice(command === 'cancel' ? 'Command cancelled' : 'Queued for next check-in');
+    }
+    if (op === 'deviceWifi') {
+      const c = d.keys.find(k => k.name === id).companion;
+      return modal('Add Wi-Fi network · ' + id, form('deviceWifi',
+        blank('Adds a 2.4 GHz backup at the next check-in. The device stays connected and tries this network only if earlier profiles fail.') +
+        field('Wi-Fi name','ssid','','text','required maxlength="32" autocomplete="off"') +
+        field('Wi-Fi password','wifi','','password','required minlength="8" maxlength="63" autocomplete="new-password"') +
+        field('Device setup password','setupPassword','','password','required minlength="12" maxlength="63" autocomplete="new-password"') +
+        blank('Your browser encrypts these details with the password you set on the device.') +
+        (c.storage === 'hardware' ? '' : blank('This device saves credentials in unencrypted flash.')),
+        'Queue network', id));
     }
     if (op === 'deviceDns') {
       const c = d.keys.find(k => k.name === id).companion;

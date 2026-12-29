@@ -689,8 +689,9 @@ async function test() {
     renew();
     assert.equal(latest().method, 'Routine renewal');
     await admin('auditSettings', policy);
-    const checkIn = (suffix = "") => route(false,'POST','/api/v1/knock',{
+    const checkIn = (suffix = "", wifiStatus) => route(false,'POST','/api/v1/knock',{
       authorization:'Bearer '+linked.token,
+      'x-knock-wifi-status':wifiStatus,
       'x-knock-device':'c3-v1;0.3.1;612;-64;1;auto;cloudflare;plain;0123456789abcdef' + suffix,
     }, address);
     assert.equal(checkIn()[0], 200);
@@ -719,6 +720,39 @@ async function test() {
     assert.equal((await device()).dnsOutcome, 'trial');
     checkIn(';4;saved');
     assert.equal((await device()).dnsOutcome, 'saved');
+    const wifi = {id:'linked',command:'wifi-add',payload:Buffer.alloc(70,42).toString('base64')};
+    await admin('deviceCommand', wifi, 400);
+    checkIn(';4;ready;4;ready');
+    await admin('deviceCommand', wifi, 400);
+    checkIn(';4;ready;2;ready');
+    await user('deviceCommand', wifi, 403);
+    await admin('deviceCommand', {...wifi,payload:'plain text'}, 400);
+    await admin('deviceCommand', wifi);
+    assert.ok(!JSON.stringify(await admin('state')).includes(wifi.payload));
+    await admin('deviceCommand', {id:'linked',command:'cancel'});
+    assert.equal(checkIn(';4;ready;2;ready')[1].wifiPayload, undefined);
+    await admin('deviceCommand', wifi);
+    assert.equal(checkIn(';4;ready')[1].wifiPayload, undefined);
+    const delivered = checkIn(';4;ready;2;ready')[1];
+    assert.equal(delivered.command, 'wifi-add');
+    assert.equal(delivered.wifiPayload, wifi.payload);
+    assert.ok(!JSON.stringify(latest()).includes(wifi.payload));
+    assert.equal(checkIn(';4;ready;3;added')[1].wifiPayload, undefined);
+    checkIn(';4;ready;3;ready');
+    assert.equal((await device()).wifiOutcome, 'added');
+    assert.equal((await device()).profiles, 3);
+    checkIn(';1;ready', '2;ready');
+    assert.equal((await device()).profiles, 2);
+    await admin('deviceCommand', {id:'linked', command:'interval-0'});
+    assert.equal(checkIn(';1;ready', '2;ready')[1].command, 'interval-0');
+    const waiting = await device();
+    assert.equal(waiting.hours, 1);
+    assert.equal(waiting.seenAt, waiting.command.sentAt);
+    assert.equal(checkIn(';0;ready', '2;ready')[1].command, undefined);
+    const confirmed = await device();
+    assert.equal(confirmed.hours, 0);
+    assert.ok(confirmed.seenAt > confirmed.command.sentAt);
+    assert.equal(confirmed.nextAt - confirmed.seenAt, 300000);
     await admin('deviceCommand', {id:'linked', command:'interval-2'}, 400);
     for (const hours of [1,4,6,12,24,0]) {
       await admin('deviceCommand', {id:'linked', command:'interval-' + hours});

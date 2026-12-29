@@ -84,7 +84,7 @@ const challenges = new Map();
 const adminChallenges = new Map();
 const OTP = require('otpauth'),
   QR = require('qrcode');
-const { dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
+const { wifiEnvelope, dir, hash, read, write, valid, validate, effective, permanentRules } = require('./app');
 const day = 86400000,
   minute = 60000;
 const id = () => crypto.randomBytes(16).toString('hex');
@@ -535,7 +535,7 @@ function adminInfo(s, management) {
       const g = effective.length && seen?.until > Date.now() ? seen : undefined;
       const command = k.command?.revision === k.revision ? k.command : undefined;
       const companion = seen?.device && {
-        ...seen.device, dnsOutcome:seen.dnsOutcome, boot:undefined, seenAt:seen.seenAt, nextAt:seen.nextAt, ip:seen.ip,
+        ...seen.device, wifiOutcome:seen.wifiOutcome, dnsOutcome:seen.dnsOutcome, boot:undefined, seenAt:seen.seenAt, nextAt:seen.nextAt, ip:seen.ip,
         command: command && {action:command.action, until:command.until,
           sentAt:seen.sentId === command.id ? seen.sentAt : undefined},
       };
@@ -1164,12 +1164,18 @@ function adminAction(s, b, ip, session, key, res) {
     case 'deviceCommand': {
       const interval = typeof b.command === 'string' && /^interval-(0|1|4|6|12|24)$/.test(b.command);
       const changeDns = dnsCommand(b.command);
-      check(changeDns || interval || ['identify','restart','cancel'].includes(b.command), 'Unsupported device command');
+      const addWifi = b.command === 'wifi-add';
+      check(addWifi || changeDns || interval || ['identify','restart','cancel'].includes(b.command), 'Unsupported device command');
       const config = read('config');
       const k = config.users.find(x => x.name === b.id);
       check(k, 'Unknown device');
       const grant = read('authorizations').find(g => g.digest === k.digest && g.revision === k.revision);
       check(grant?.device, 'Wait for a device check-in');
+      if (addWifi) {
+        check(grant.device.profiles, 'Update the device firmware first');
+        check(grant.device.profiles < 4, 'All four network slots are in use');
+        check(wifiEnvelope(b.payload), 'Invalid encrypted network profile');
+      }
       check(!changeDns || grant.device.dnsResult, 'Update the device firmware first');
       check(!interval || grant.device.hours !== undefined, 'Update the device firmware first');
       const pending = k.command && k.command.revision === k.revision &&
@@ -1181,6 +1187,7 @@ function adminAction(s, b, ip, session, key, res) {
         check(!pending, 'Cancel the pending command first');
         check(domains.scopes(s,k).length, 'Device permissions suspended');
         k.command = {id:id(), action:b.command, revision:k.revision, until:Math.max(now, grant.nextAt || now) + 60 * minute};
+        if (addWifi) k.command.payload = b.payload;
       }
       write('config', validate(config));
       subject = k.name;
