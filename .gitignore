@@ -83,3 +83,4 @@
 !/firmware/esp32/include/trust.h
 !/firmware/esp32/include/resolver.h
 !/firmware/esp32/include/vault.h
+!/firmware/esp32/include/remote.h

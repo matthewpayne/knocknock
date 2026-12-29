@@ -689,9 +689,9 @@ async function test() {
     renew();
     assert.equal(latest().method, 'Routine renewal');
     await admin('auditSettings', policy);
-    const checkIn = (suffix = "", wifiStatus) => route(false,'POST','/api/v1/knock',{
+    const checkIn = (suffix = "", wifiStatus, settings) => route(false,'POST','/api/v1/knock',{
       authorization:'Bearer '+linked.token,
-      'x-knock-wifi-status':wifiStatus,
+      'x-knock-wifi-status':wifiStatus, 'x-knock-settings':settings,
       'x-knock-device':'c3-v1;0.3.1;612;-64;1;auto;cloudflare;plain;0123456789abcdef' + suffix,
     }, address);
     assert.equal(checkIn()[0], 200);
@@ -753,6 +753,43 @@ async function test() {
     assert.equal(confirmed.hours, 0);
     assert.ok(confirmed.seenAt > confirmed.command.sentAt);
     assert.equal(confirmed.nextAt - confirmed.seenAt, 300000);
+    const preview = Buffer.alloc(128,3).toString('base64');
+    const edit = {id:'linked', name:'living-room',deviceName:'Living room',uid:created.id,
+      inherit:true, payload:Buffer.alloc(160,5).toString('base64')};
+    await admin('editDevice',edit,400); // no preview on older boards
+    checkIn(';0;ready','2;ready','ready;'+preview);
+    await user('editDevice',edit,403);
+    await admin('editDevice',{...edit,name:'bad name'},400);
+    await admin('editDevice',{...edit,payload:'plaintext'},400);
+    await admin('editDevice',edit);
+    assert.equal(verify(address),204);
+    const renamed = (await admin('state')).data.keys.find(k=>k.name===edit.name);
+    assert.equal(renamed.deviceName,'Living room');
+    assert.equal(renamed.companion.preview,preview);
+    assert.ok(!JSON.stringify(renamed).includes(edit.payload));
+    await admin('editDevice',{...edit,id:edit.name},400);
+    const trial = route(false,'POST','/api/v1/knock',{authorization:'Bearer '+linked.token,
+      'x-knock-settings':'trial'},'203.0.113.22');
+    assert.deepEqual(trial,[200,{verified:true}]);
+    assert.equal(verify(address),204);
+    const delivery = checkIn(';0;ready','2;ready','ready;'+preview)[1];
+    assert.equal(delivery.command,'settings');
+    assert.equal(delivery.settingsPayload,edit.payload);
+    assert.ok(!JSON.stringify(latest()).includes(edit.payload));
+    assert.equal(checkIn(';4;ready','2;ready','saved;'+preview)[1].command,undefined);
+    await admin('editKey',{id:edit.name,name:'linked',uid:created.id,inherit:true});
+    assert.equal((await device()).editOutcome,'saved');
+    assert.equal(verify(address),204);
+    await admin('editDevice',{...edit,name:'linked',inherit:false,apps:['media']});
+    assert.equal(verify(address),403);
+    assert.equal((await device()).command.action,'settings');
+    await admin('deviceCommand',{id:'linked',command:'cancel'});
+    assert.equal(checkIn(';4;ready','2;ready','ready;'+preview)[1].command,undefined);
+    await admin('editDevice',{...edit,name:'linked'});
+    assert.equal(verify(address),403);
+    assert.equal(checkIn(';4;ready','2;ready','ready;'+preview)[1].command,'settings');
+    checkIn(';4;ready','2;ready','rollback;'+preview);
+    assert.equal((await device()).editOutcome,'rollback');
     await admin('deviceCommand', {id:'linked', command:'interval-2'}, 400);
     for (const hours of [1,4,6,12,24,0]) {
       await admin('deviceCommand', {id:'linked', command:'interval-' + hours});

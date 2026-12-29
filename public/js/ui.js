@@ -685,18 +685,159 @@ function keyEditor(item={}) {
   if (!current.data.apps.length) return modal('Create an application first',btn('Add application','editApp'));
   modal(item.name ? 'Edit key · ' + item.name : 'New automation key',
     form(item.name ? 'editKey' : 'key', (item.name ?
-      blank('Saving ends the current grant. Renew with the same key to activate the new permissions.') :
+      field('API key name','name',item.name,'text','required maxlength="48"') +
+      blank('Renaming keeps the token. Changing permissions ends the current grant.') :
       field('Key name','name','','text','required')) + credentialFields(item),
       item.name ? 'Save permissions' : 'Generate key', item.name));
   syncCredential(dialog.querySelector('form'));
 }
 // #region Companion provisioning
-function wifiFields(index) {
-  return '<fieldset><legend>2.4 GHz network ' + index + '</legend>' +
-    field('Wi-Fi name', 'ssid', '', 'text', 'required maxlength="32" autocomplete="off"') +
-    field('Wi-Fi password', 'wifi', '', 'password', 'required minlength="8" maxlength="63" autocomplete="new-password"') +
-    (index > 1 ? btn('Remove network', 'removeWifi') : '') + '</fieldset>';
+function wifiFields(index, saved = '') {
+  return '<fieldset data-slot="' + (saved ? index : 0) + '"><legend>2.4 GHz network ' + index + '</legend>' +
+    field('Wi-Fi name', 'ssid', saved, 'text', 'required maxlength="32" autocomplete="off"') +
+    field(saved ? 'New password (optional)' : 'Wi-Fi password', 'wifi', '', 'password',
+      (saved ? '' : 'required ') + 'minlength="8" maxlength="63" autocomplete="new-password"') +
+    '<div class="actions">' + btn('Move up','wifiUp') + btn('Move down','wifiDown') +
+    btn('Remove network','removeWifi') + '</div></fieldset>';
 }
+
+// Saved passwords and bearer keys never appear in the editor. The encrypted
+// snapshot contains the profile names and an opaque version for slot matching.
+async function deviceKey(password, salt, use) {
+  if (!globalThis.crypto?.subtle) throw Error('Use HTTPS to edit the device.');
+  const base = await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:100000},
+    base,{name:'AES-GCM',length:256},false,[use]);
+}
+
+function packFields(values) {
+  const enc = new TextEncoder();
+  return values.map(v => enc.encode(v).length + ':' + v).join('');
+}
+
+function unpackFields(bytes) {
+  const result = [], decoder = new TextDecoder('utf-8',{fatal:true});
+  for (let at=0; at<bytes.length;) {
+    const colon = bytes.indexOf(58,at);
+    if (colon <= at || colon-at > 4) throw Error('Invalid device settings');
+    const count = Number(decoder.decode(bytes.subarray(at,colon)));
+    at = colon+1;
+    if (!Number.isInteger(count) || count < 0 || at+count > bytes.length) throw Error('Invalid device settings');
+    result.push(decoder.decode(bytes.subarray(at,at+count)));
+    at += count;
+  }
+  return result;
+}
+
+function editCompanion(item) {
+  const c = item.companion;
+  const pending = c.command && !c.command.sentAt && c.command.until > Date.now();
+  modal('Edit device',form('editDevice',
+    field('Device name','deviceName',item.deviceName || item.name,'text','required maxlength="64"') +
+    field('API key name','name',item.name,'text','required maxlength="48"') +
+    btn('Use device name for key','matchKey') +
+    blank('Renaming keeps the bearer key. Key names allow letters, numbers, underscores and hyphens.') +
+    '<details><summary>User and application permissions</summary>' + credentialFields(item) +
+    blank('Permission changes end the current grant immediately.') + '</details>' +
+    '<h3>Device settings</h3><div id="boardEdit">' +
+    (pending ? blank('Cancel the pending command or wait for delivery before editing board settings.') :
+      !c.preview ? blank('Full editing requires a check-in from firmware 0.7.0 or newer.') :
+      field('Current device setup password','unlock','','password','maxlength="63" autocomplete="off"') +
+      btn('Unlock settings','unlockSettings',item.name) +
+      blank('Unlock to change Wi-Fi priority, schedule, DNS, device login and API connection.')) +
+    '</div>', 'Save changes',item.name));
+  syncCredential(dialog.querySelector('form'));
+}
+
+async function unlockSettings(f,c) {
+  const password = f.elements.unlock.value;
+  const bytes = Uint8Array.from(atob(c.preview),ch=>ch.charCodeAt(0));
+  const key = await deviceKey(password,bytes.subarray(0,16),'decrypt');
+  const clear = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(16,28),
+    additionalData:new TextEncoder().encode('Knocknock/view/v1')},key,bytes.subarray(28))
+    .catch(()=>{throw Error('Check the current device setup password or refresh the device list.');});
+  const [version,url,user,rootMode,primary,secondary,...names] = unpackFields(new Uint8Array(clear));
+  if (names.length !== c.profiles || !version || !url) throw Error('Refresh the device list before editing.');
+  if (!f.isConnected || !dialog.open) return;
+  f.querySelector('#boardEdit').innerHTML =
+    blank('The board tries networks from top to bottom. Leave passwords blank to keep them. Changing a network name requires its password.') +
+    '<div id="networks">' + names.map((name,i)=>wifiFields(i+1,name)).join('') + '</div>' +
+    btn('Add Wi-Fi network','addWifi') + scheduleSelect(c.hours) + resolverFields(c.dns,c.fallback) +
+    '<h3>Local device login</h3>' +
+    field('Device username','deviceUser',user,'text','required maxlength="32"') +
+    field('New device and setup Wi-Fi password','devicePass','','password','minlength="12" maxlength="63" autocomplete="new-password"') +
+    '<h3>API connection</h3>' + field('API destination','endpoint',url,'url','required maxlength="256"') +
+    field('Replacement bearer key (blank keeps current)','existing','','password','maxlength="64" autocomplete="off"') +
+    select('Root certificate','rootMode','keep',{keep:'Keep current · ' + (rootMode==='custom'?'custom':'ISRG Root X1'),
+      default:'Use ISRG Root X1',replace:'Replace with PEM certificate'}) +
+    '<label hidden>New root CA in PEM format<textarea name="ca" maxlength="4096"></textarea></label>' +
+    blank('Names and permissions apply immediately. The board restarts at its next check-in and tests the connection before saving. A failed test restores the previous board settings.');
+  f.elements.dns1.value = primary;
+  f.elements.dns2.value = secondary;
+  f.elements.rootMode.onchange = () => f.elements.ca.closest('label').hidden = f.elements.rootMode.value !== 'replace';
+  bindResolver(f);
+  orderNetworks(f);
+  f.edit = {version,url,names,password};
+  f.edit.original = editRecord(f,new FormData(f));
+}
+
+function editRecord(f,fd) {
+  const get = name=>fd.get(name);
+  const url = new URL(get('endpoint')), token = get('existing'), pass = get('devicePass');
+  if (url.protocol !== 'https:' || url.pathname !== '/api/v1/knock' || url.search || url.hash ||
+      url.username || url.password || url.href !== get('endpoint')) throw Error('Use an HTTPS destination ending in /api/v1/knock.');
+  if (url.href !== f.edit.url && !token) throw Error('Enter a new bearer key for a different destination.');
+  if (token && !/^[0-9a-f]{64}$/i.test(token)) throw Error('Enter a 64-character hexadecimal bearer key.');
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(get('deviceUser')) || (pass && !/^[ -~]{12,63}$/.test(pass)))
+    throw Error('Check the device username and password. Use 12–63 printable ASCII characters for a new password.');
+  const ca = get('rootMode') === 'replace' ? get('ca').trim() : '';
+  if (get('rootMode') === 'replace' && !/^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----$/.test(ca))
+    throw Error('Paste a public PEM certificate.');
+  const values = [f.edit.version,get('hours'),...resolverValues(fd),url.href,token,get('deviceUser'),pass,get('rootMode'),ca];
+  const seen = new Set(), enc = new TextEncoder();
+  for (const row of f.querySelectorAll('#networks fieldset')) {
+    const slot = row.dataset.slot, name = row.querySelector('[name=ssid]').value, wifi = row.querySelector('[name=wifi]').value;
+    if (!name || seen.has(name) || enc.encode(name).length > 32 || enc.encode(wifi).length > 63 ||
+        (wifi ? enc.encode(wifi).length < 8 : name !== f.edit.names[Number(slot)-1]))
+      throw Error('Use unique Wi-Fi names up to 32 bytes. Enter an 8–63 byte password for each new or renamed network.');
+    seen.add(name);
+    values.push(slot,name,wifi);
+  }
+  if (!seen.size || seen.size > 4) throw Error('Keep one to four Wi-Fi networks.');
+  return packFields(values);
+}
+
+async function saveCompanion(f,fd) {
+  const data = {id:f.dataset.id,name:fd.get('name'),deviceName:fd.get('deviceName'),
+    uid:fd.get('uid'),inherit:fd.has('inherit'),apps:fd.getAll('apps')};
+  if (f.edit) {
+    const record = editRecord(f,fd);
+    if (record !== f.edit.original) {
+      if ((fd.get('existing') || fd.get('endpoint') !== f.edit.url) &&
+          !confirm('Switch the device to the replacement key at ' + fd.get('endpoint') +
+            '? Successful check-ins will appear under that key.')) return;
+      data.payload = await sealDevice(f.edit.password,'Knocknock/edit/v1',record);
+    }
+  }
+  if (!dialog.open || !f.isConnected) return;
+  await api('editDevice',data);
+  dialog.close();
+  await refresh();
+  notice(data.payload ? 'Saved · board settings queued for next check-in' : 'Device details saved');
+}
+
+function orderNetworks(f) {
+  const rows = f.querySelectorAll('#networks fieldset');
+  rows.forEach((row,i)=>{
+    row.querySelector('legend').textContent = '2.4 GHz network ' + (i+1) + (!i?' · First choice':'');
+    row.querySelector('[data-op=wifiUp]').disabled = !i;
+    row.querySelector('[data-op=wifiDown]').disabled = i === rows.length-1;
+    row.querySelector('[data-op=removeWifi]').disabled = rows.length === 1;
+  });
+  f.querySelector('[data-op=addWifi]').hidden = rows.length === 4;
+}
+
+
 
 // Only the board and the operator know the device setup password.
 async function encryptNetwork(fd) {
@@ -707,13 +848,15 @@ async function encryptNetwork(fd) {
   if (!n || n > 32 || p < 8 || p > 63 || (ssid + wifi).includes('\0'))
     throw Error('Use a Wi-Fi name of 1–32 bytes and password of 8–63 bytes.');
   if (!/^[ -~]{12,63}$/.test(password)) throw Error('Check the device setup password.');
+  return sealDevice(password,'Knocknock/wifi/v1',n + ':' + ssid + p + ':' + wifi);
+}
+
+async function sealDevice(password,context,record) {
+  const enc = new TextEncoder();
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const base = await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);
-  const key = await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:100000},
-    base,{name:'AES-GCM',length:256},false,['encrypt']);
-  const sealed = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('Knocknock/wifi/v1')},
-    key,enc.encode(n + ':' + ssid + p + ':' + wifi));
+  const key = await deviceKey(password,salt,'encrypt');
+  const sealed = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(context)},key,enc.encode(record));
   return btoa(String.fromCharCode(...salt,...iv,...new Uint8Array(sealed)));
 }
 
@@ -784,6 +927,7 @@ function deviceEditor() {
     blank('Wi-Fi and device passwords stay in this browser until encrypted for the board.'), 'Send settings'));
   const f = dialog.querySelector('form');
   syncCredential(f);
+  orderNetworks(f);
   bindResolver(f);
   f.elements.existing.addEventListener('input', () => {
     const reuse = !!f.elements.existing.value.trim();
@@ -818,7 +962,11 @@ async function releaseBoard() {
   link.writer.releaseLock();
   await link.port.close().catch(() => {});
 }
-dialog.addEventListener('close', () => { if (!dialog.open) void releaseBoard(); });
+dialog.addEventListener('close', () => {
+  if (dialog.open) return;
+  if (dialog.querySelector('form[data-action="editDevice"]')) dialog.replaceChildren();
+  void releaseBoard();
+});
 
 /** Read only the versioned setup protocol. Ignore boot messages and never log serial data. */
 async function exchange(link, command, expected) {
@@ -1042,21 +1190,25 @@ function companionCard(key) {
   const dnsChange = command?.action.startsWith('dns:');
   const expanded = [...root.querySelectorAll('details.companion[open]')].some(el => el.dataset.key === key.name);
   return '<details class="companion" data-key="' + esc(key.name) + '"' + (expanded ? ' open' : '') + '>' +
-    '<summary><strong>' + esc((key.owner || 'Independent') + ' · ' + key.name) + '</strong> ' +
+    '<summary><strong>' + esc((key.owner || 'Independent') + ' · ' + (key.deviceName || key.name)) + '</strong> ' +
     badge(label, overdue || !key.effective.length ? 'review' : 'ok') +
     (pending ? ' · Command queued' : awaiting ? ' · Awaiting schedule confirmation' : '') +
     '<br><small>Last check-in ' + esc(when(c.seenAt) + ' · ' + c.ip) + '</small></summary>' +
     row('ESP32-C3 · firmware ' + c.firmware, 'Uptime at check-in ' + elapsed(c.uptime) +
       ' · Wi-Fi ' + c.signal + ' dBm · Profile ' + c.profile + (c.profiles ? ' · ' + c.profiles + '/4 networks saved' : '')) +
-    (c.profiles && c.profiles < 4 && !pending && key.effective.length ?
+    (!c.preview && c.profiles && c.profiles < 4 && !pending && key.effective.length ?
       btn('Add Wi-Fi network','deviceWifi',key.name) : '') +
     row('DNS · ' + c.dns, 'Secure fallback ' + c.fallback + ' · Settings ' +
       (c.storage === 'hardware' ? 'encrypted with hardware key' : 'unencrypted')) +
-    row('Applications', (key.effective.join(', ') || 'None') +
+    row('API key · ' + key.name, (key.effective.join(', ') || 'None') +
       (key.until ? ' · Grant expires ' + when(key.until) : ' · No active grant')) +
     (c.hours !== undefined ? row('Last reported · ' + schedules[c.hours], 'Next check-in expected ' + when(c.nextAt)) +
-      (!pending && key.effective.length ? scheduleSelect(awaiting ? requested : c.hours) + btn('Queue schedule','scheduleDevice',key.name) : '') : '') +
-    (command?.action === 'wifi-add' ? row('Add Wi-Fi network', !command.sentAt ?
+      (!c.preview && !pending && key.effective.length ? scheduleSelect(awaiting ? requested : c.hours) + btn('Queue schedule','scheduleDevice',key.name) : '') : '') +
+    (command?.action === 'settings' ? row('Device settings', !command.sentAt ?
+      (pending ? 'Queued until ' : 'Expired ') + when(command.until) :
+      ({saved:'Confirmed by device',rollback:'Connection test failed · old settings restored',
+        invalid:'Rejected · refresh and unlock again'}[c.editOutcome] || 'Sent · awaiting check-in')) :
+    command?.action === 'wifi-add' ? row('Add Wi-Fi network', !command.sentAt ?
       (pending ? 'Queued until ' : 'Expired ') + when(command.until) :
       ({added:'Saved as a backup · connection untested',duplicate:'Already saved · unchanged',
         full:'All four slots are in use',invalid:'Rejected · check the device setup password and network details',
@@ -1072,8 +1224,8 @@ function companionCard(key) {
     command ? row('Command · ' + command.action, command.sentAt ? 'Sent ' + when(command.sentAt) :
       (pending ? 'Queued until ' : 'Expired ') + when(command.until)) : '') +
     '<div class="actions">' + (pending ? btn('Cancel command','cancelDevice',key.name) :
-      key.effective.length ? (c.dnsResult ? btn('Change DNS','deviceDns',key.name) : '') + btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
-      btn('Permissions','editKey',key.name) + '</div></details>';
+      key.effective.length ? (!c.preview && c.dnsResult ? btn('Change DNS','deviceDns',key.name) : '') + btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
+      btn('Edit device','editDevice',key.name) + '</div></details>';
 }
 
 function keyRow(x) {
@@ -1698,7 +1850,7 @@ const auditTitles = {
   approve: 'Access request approved', approveNew: 'Request approved and user created',
   reject: 'Access request rejected', requestGate: 'Registration secret settings updated',
   user: 'User settings saved', deleteUser: 'User deleted', app: 'Application saved',
-  deleteApp: 'Application deleted', key: 'API key issued', editKey: 'API key updated',
+  deleteApp: 'Application deleted', key: 'API key issued', editKey: 'API key updated', editDevice: 'Device updated',
   revoke: 'API key revoked', domain: 'Domain rule saved', removeDomain: 'Domain rule removed',
   dnsSettings: 'DNS settings updated', block: 'Network rule saved', removeBlock: 'Network rule removed',
   setOverride: 'Network override changed', setEnforcement: 'Rule enforcement changed',
@@ -2292,6 +2444,7 @@ document.addEventListener('submit', async (e) => {
   button.disabled = true;
   if (passkeyButton) passkeyButton.disabled = true;
   try {
+    if (action === 'editDevice') return await saveCompanion(f,fd);
     if (action === 'deviceWifi') {
       const payload = await encryptNetwork(fd);
       if (!f.isConnected || !dialog.open) return;
@@ -2537,6 +2690,12 @@ document.addEventListener('click', async (e) => {
       await refresh();
       return notice(command === 'cancel' ? 'Command cancelled' : 'Queued for next check-in');
     }
+    if (op === 'editDevice') return editCompanion(d.keys.find(k=>k.name===id));
+    if (op === 'matchKey') {
+      button.form.elements.namedItem('name').value = button.form.elements.deviceName.value.trim().replace(/[^a-zA-Z0-9_-]+/g,'-').slice(0,48);
+      return;
+    }
+    if (op === 'unlockSettings') return await unlockSettings(button.form,d.keys.find(k=>k.name===id).companion);
     if (op === 'deviceWifi') {
       const c = d.keys.find(k => k.name === id).companion;
       return modal('Add Wi-Fi network · ' + id, form('deviceWifi',
@@ -2560,11 +2719,15 @@ document.addEventListener('click', async (e) => {
       const list = dialog.querySelector('#networks');
       if (list.children.length >= 4) throw Error('Up to four Wi-Fi networks are supported.');
       list.insertAdjacentHTML('beforeend', wifiFields(list.children.length + 1));
+      orderNetworks(button.form);
       return;
     }
-    if (op === 'removeWifi') {
-      button.closest('fieldset').remove();
-      dialog.querySelectorAll('#networks legend').forEach((el,i) => el.textContent = '2.4 GHz network ' + (i+1));
+    if (['wifiUp','wifiDown','removeWifi'].includes(op)) {
+      const row = button.closest('fieldset'), f = button.form;
+      if (op === 'removeWifi') row.remove();
+      else if (op === 'wifiUp') row.previousElementSibling?.before(row);
+      else row.nextElementSibling?.after(row);
+      orderNetworks(f);
       return;
     }
     if (op === 'newKey') return keyEditor();
@@ -2655,6 +2818,7 @@ document.addEventListener('click', async (e) => {
     problem(err);
   } finally {
     button.disabled = false;
+    if (button.form && ['wifiUp','wifiDown'].includes(op)) orderNetworks(button.form);
   }
 });
 refresh().catch((e) => {
