@@ -24,6 +24,11 @@
 !/public/index.html
 !/scripts/
 !/scripts/release.js
+!/scripts/package-firmware.js
+!/public/js/firmware.mjs
+!/tests/firmware.test.mjs
+!/firmware/dist/
+!/firmware/dist/.gitkeep
 !/licenses/
 !/licenses/FLUENT-LICENSE.txt
 !/.github/

@@ -21,6 +21,32 @@ The suites run in separate Node processes. Test data directories are created rel
 
 For a UI change, also run `node --check public/js/ui.js` and `node --check public/js/icons.js`. Syntax checks do not exercise browser interactions.
 
+## Build the companion package
+
+Use the pinned pioarduino project and Python 3.12 in a virtual environment.
+From the repository root run the following commands.
+
+```sh
+python -m pip install pioarduino==6.2.0
+pio run --project-dir firmware/esp32 --environment esp32-c3-supermini
+npm run firmware:package
+node tests/firmware.test.mjs
+```
+
+The packager checks the chip, version, application size, NVS padding, boot
+records and partition layout. It writes `factory.bin`, `update.bin` and
+`manifest.json` under `firmware/dist/`. Generated files stay out of Git.
+A clean checkout runs simulated tests and leaves the installer unavailable
+until packaged. Rebuild after source changes and before local Docker builds.
+The portal serves these files only to an authenticated administrator.
+
+GitHub Actions builds the package for pull requests targeting main, pushes
+to main, version tags and manual runs. Download the
+`knocknock-esp32-c3-supermini` workflow artifact to inspect it. The publish
+job downloads this exact artifact before building both Docker architectures.
+The firmware version comes from `VERSION` in the C++ source and is independent
+of the server version. Bump it when releasing firmware changes.
+
 ## Build and test the image
 
 ```sh

@@ -18,6 +18,12 @@
 !public/css/style.css
 !public/index.html
 !scripts/release.js
+!tests/firmware.test.mjs
+!public/js/firmware.mjs
+!firmware/dist/.gitkeep
+!firmware/dist/manifest.json
+!firmware/dist/factory.bin
+!firmware/dist/update.bin
 !licenses/FLUENT-LICENSE.txt
 
 !src/network.js

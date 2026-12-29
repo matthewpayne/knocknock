@@ -8,6 +8,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY src/ ./src/
 COPY public/ ./public/
+COPY firmware/dist/ ./firmware/dist/
 COPY LICENSE ./
 COPY licenses/ ./licenses/
 RUN ln -s src/app.js /app/app.js
@@ -18,7 +19,7 @@ COPY tests/ ./tests/
 COPY scripts/release.js ./scripts/release.js
 USER 568:568
 WORKDIR /tmp
-CMD ["sh","-ec","node /app/tests/app.test.js && node /app/tests/portal.test.js && node /app/tests/updates.test.js"]
+CMD ["sh","-ec","node /app/tests/app.test.js && node /app/tests/portal.test.js && node /app/tests/updates.test.js && node /app/tests/firmware.test.mjs"]
 
 # Build metadata lets the admin portal compare this image with registry annotations.
 FROM base AS production

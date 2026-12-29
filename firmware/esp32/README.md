@@ -6,6 +6,47 @@ network's public IP through the existing Knock bearer-key API. Use **API keys â†
 The device uses the ordinary renewal endpoint after provisioning. No desktop installer is required.
 Version 0.2 uses a new settings record. Reprovision any 0.1 test board after flashing.
 
+## Browser installation and updates
+
+Use Knocknock Admin over HTTPS in desktop Chrome or Edge. Plug a 4 MB ESP32-C3
+SuperMini directly into the computer with a USB data cable. Close Serial
+Monitor and any other app using that port. The browser loads
+[Espressif's esptool-js](https://github.com/espressif/esptool-js) and the two
+firmware images from the management site. No browser extension is needed.
+
+1. Open **Devices**. Choose **Install firmware** for a fully erased board or
+   **Update via USB** for an existing Knocknock installation. Both actions
+   are also available in **Add IoT device**.
+2. Click **Choose USB board**. Select the Espressif port. Connection resets
+   the board. For sleeping devices or missing ports, hold **BOOT**, tap
+   **RESET**, then release **BOOT** and retry.
+3. Check the physical board, displayed MAC and firmware version. The USB
+   selection determines the target even when starting from a device card.
+   Chip detection alone cannot identify the carrier board. Confirm only for
+   a compatible SuperMini. The bundled version can be older than the running
+   version if you rolled the server back.
+4. Keep power connected and the tab open through verification. The installer
+   attempts a reset and reads the startup report. If the USB port changes
+   or startup cannot be confirmed, tap **RESET** and check the serial monitor.
+5. For a new installation select **Configure device**, then **Connect device**.
+   A new key setup watches for the first successful check-in for one minute.
+   For an update, refresh **Devices** after the board reconnects and compare
+   the running and bundled versions.
+
+Factory installation requires completely erased flash. A retail board with
+a vendor demo or a partial factory write may require the IDE procedure below.
+The updater checks the partition table and active application markers, verifies
+the inactive slot before switching boot records and leaves NVS, the bootloader
+and eFuses alone. If the layout is unfamiliar, use local maintenance. Keep
+recovery access to credentials. Do not use the generic package for a build
+that requires a custom HMAC slot. Secure Boot, encrypted flash and restricted
+download modes are unsupported. A protected credential key in KEY4 is supported.
+
+The firmware is bundled with each published container. Replacing a container
+does not flash connected boards. Check the package version before updating.
+USB updates require physical access. The existing local Wi-Fi upload method
+continues to accept the standalone application image.
+
 ## Tools and first flash
 
 Use the same **VS Code + pioarduino IDE** workflow as

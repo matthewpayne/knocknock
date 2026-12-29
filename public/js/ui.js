@@ -897,9 +897,85 @@ function resolverValues(fd) {
   return [mode,primary,secondary,fallbackDns];
 }
 
+// USB flashing runs entirely in the browser. Serial permission and final write
+// approval are separate so the operator can inspect the detected chip first.
+function firmwareDialog(mode, item) {
+  const update = mode === 'update', version = current.data.firmware;
+  const supported = navigator.serial && globalThis.crypto?.subtle && version;
+  modal(update ? 'Update firmware over USB' : 'Install firmware on a blank board',
+    row('ESP32-C3 SuperMini · 4 MB', version ? 'Bundled firmware ' + version : 'No firmware package installed') +
+    (item ? blank((item.deviceName || item.name) + ' last reported ' + item.companion.firmware +
+      '. Verify the physical USB board before writing. The portal cannot match a USB port to a device name.') : '') +
+    blank(update ? 'Writes the inactive application slot and keeps saved settings. Check the bundled version before replacing newer firmware.' :
+      'First installation requires completely blank flash. Configure Wi-Fi and access after installation. Hardware key programming is separate.') +
+    (supported ? blank('Use a USB data cable and close Serial Monitor. Connecting restarts the board. Keep it plugged in until verification finishes.') +
+      '<div id="flashStatus" role="status">Ready to check hardware</div>' +
+      '<progress id="flashProgress" aria-label="Firmware installation" max="100" value="0" hidden></progress>' +
+      '<div class="actions">' + btn('Choose USB board','startFlash',mode,'primary') + '</div>' +
+      '<details><summary>Board missing or asleep?</summary>' +
+      blank('Hold BOOT, tap RESET and release BOOT. Select the Espressif USB port. After flashing, tap RESET again if needed.') + '</details>' :
+      blank(version ? 'Use desktop Edge or Chrome over HTTPS with Web Serial enabled.' :
+        'Deploy an image containing the firmware package or build it locally.')));
+}
+
+async function flashBoard(mode) {
+  const status = dialog.querySelector('#flashStatus'), bar = dialog.querySelector('#flashProgress');
+  const close = dialog.querySelector('[data-op=close]');
+  const prevent = e => e.preventDefault();
+  const unload = e => { e.preventDefault(); e.returnValue = ''; };
+  let approved = false;
+  close.disabled = true;
+  dialog.addEventListener('cancel',prevent);
+  window.addEventListener('beforeunload',unload);
+  try {
+    const port = await navigator.serial.requestPort({filters:[c3Filter]});
+    const {install,checkBoot} = await import('/firmware/installer.mjs');
+    const progress = (label,percent) => {
+      status.textContent = label + (percent ? ' · ' + Math.floor(percent) + '%' : '…');
+      bar.hidden = false;
+      if (percent) bar.value = percent;
+      else bar.removeAttribute('value');
+    };
+    const result = await install(port,mode,progress,({mac,version})=>{
+      const target = 'ESP32-C3 · 4 MB · ' + mac;
+      status.textContent = target;
+      approved = confirm(target + '\n\n' + (mode === 'factory' ?
+        'Install Knocknock ' + version + ' on this blank SuperMini?' :
+        'Write Knocknock ' + version + ' to the inactive slot and restart this board? Saved settings will be kept.'));
+      return approved;
+    });
+    if (!result) {
+      bar.hidden = true;
+      status.textContent = 'Cancelled before writing.';
+      return;
+    }
+    progress('Flash verified · checking restart',100);
+    const boot = result.reset && await checkBoot(port,result.version);
+    const message = boot === 'locked' ? 'Firmware started but saved settings are locked. Check the hardware key configuration before continuing.' :
+      boot ? 'Firmware ' + result.version + ' started on the board.' :
+      'Flash verified. Startup was not confirmed over USB. Tap RESET if needed.';
+    modal('Firmware written',blank(message) +
+      (mode === 'factory' ? blank('Wait for the board to restart, then connect it again to send settings.') +
+        btn('Configure device','newDevice','','primary') :
+        blank('Refresh Devices after the next successful check-in to verify the running version and Wi-Fi profile.') +
+        btn('Refresh devices','finishFlash','','primary')));
+  } catch (error) {
+    bar.hidden = true;
+    status.textContent = error.name === 'NotFoundError' && !approved ? 'No USB board selected.' :
+      (approved ? 'Write interrupted. Check the board before retrying. ' : 'No firmware written. ') +
+      error.message + ' Close Serial Monitor and check the USB cable.';
+  } finally {
+    close.disabled = false;
+    dialog.removeEventListener('cancel',prevent);
+    window.removeEventListener('beforeunload',unload);
+  }
+}
+
 function deviceEditor() {
   if (!current.data.apps.length) return modal('Create an application first', btn('Add application','editApp'));
   modal('Add IoT device', form('provision',
+    '<div class="actions">' + btn('Install on blank board','firmware','factory') +
+    btn('Update firmware','firmware','update') + '</div>' +
     blank('Use a USB data cable and close Serial Monitor. For an existing device, hold BOOT for three seconds first.') +
     (navigator.serial ? btn('Connect device', 'connectBoard') + toggle('Show all ports', 'allPorts', false)
       : blank('For USB, use desktop Chrome or Edge over HTTPS. For QR, enter the pairing code from Serial Monitor.')) +
@@ -1022,6 +1098,24 @@ async function connectBoard(f) {
   }
 }
 
+// Only follow newly issued keys. An existing key might report a check-in
+// from a different board, so it cannot confirm this provisioning operation.
+async function waitForFirstRenewal(name, status) {
+  for (let attempt=0; attempt<12 && status.isConnected; attempt++) {
+    await new Promise(resolve=>setTimeout(resolve,5000));
+    if (!status.isConnected || !dialog.open) return;
+    try {
+      const state = await api('state');
+      const companion = state.data?.keys.find(k=>k.name===name)?.companion;
+      if (companion) {
+        status.textContent = 'Connected · firmware ' + companion.firmware + ' · Wi-Fi profile ' + companion.profile;
+        return;
+      }
+    } catch { break; }
+  }
+  status.textContent = 'Check-in not confirmed yet. Refresh Devices after the board connects.';
+}
+
 /** Lengths count UTF-8 bytes, matching the ESP32 record. Never post the whole form to the portal. */
 async function provision(f, fd) {
   const usb = fd.get('transport') === 'usb';
@@ -1088,7 +1182,9 @@ async function provision(f, fd) {
       for (const chunk of payload.match(/.{1,128}/g))
         await exchange(link, 'KNOCK/1 DATA ' + chunk, /^KNOCK\/1 ACK$/);
       await exchange(link, 'KNOCK/1 SAVE', /^KNOCK\/1 SAVED$/);
-      html = blank('Settings saved. The board will restart. Check Audit for a successful renewal.');
+      html = blank('Settings saved. The board will restart.') +
+        (issued ? '<p role="status" id="firstRenewal">Waiting for the first check-in…</p>' :
+          blank('Check Devices for a successful renewal.'));
     } else {
       const {images} = await api('deviceQr', {payload});
       html = blank('Keep the board powered. Join its Knock-XXXX Wi-Fi and stay connected without internet. Scan in order with the phone camera. Wait for each confirmation. The last scan saves and restarts.') +
@@ -1097,6 +1193,7 @@ async function provision(f, fd) {
         '<textarea readonly>' + payload + '</textarea></details>';
     }
     modal(usb ? 'Device configured' : 'Pair device', html + (issued ? '<details><summary>View key once</summary>' + keyResult(token,url.href) + '</details>' : ''));
+    if (usb && issued) void waitForFirstRenewal(fd.get('name').trim(),dialog.querySelector('#firstRenewal'));
   } catch (error) {
     modal('Transfer incomplete', blank(error.message) +
       (issued ? blank('The key was created. Copy it for a retry or revoke it before creating another.') + keyResult(token,url.href) : ''));
@@ -1194,7 +1291,7 @@ function companionCard(key) {
     badge(label, overdue || !key.effective.length ? 'review' : 'ok') +
     (pending ? ' · Command queued' : awaiting ? ' · Awaiting schedule confirmation' : '') +
     '<br><small>Last check-in ' + esc(when(c.seenAt) + ' · ' + c.ip) + '</small></summary>' +
-    row('ESP32-C3 · firmware ' + c.firmware, 'Uptime at check-in ' + elapsed(c.uptime) +
+    row('ESP32-C3 · firmware ' + c.firmware + (current.data.firmware ? ' · Bundled ' + current.data.firmware : ''), 'Uptime at check-in ' + elapsed(c.uptime) +
       ' · Wi-Fi ' + c.signal + ' dBm · Profile ' + c.profile + (c.profiles ? ' · ' + c.profiles + '/4 networks saved' : '')) +
     (!c.preview && c.profiles && c.profiles < 4 && !pending && key.effective.length ?
       btn('Add Wi-Fi network','deviceWifi',key.name) : '') +
@@ -1225,7 +1322,7 @@ function companionCard(key) {
       (pending ? 'Queued until ' : 'Expired ') + when(command.until)) : '') +
     '<div class="actions">' + (pending ? btn('Cancel command','cancelDevice',key.name) :
       key.effective.length ? (!c.preview && c.dnsResult ? btn('Change DNS','deviceDns',key.name) : '') + btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
-      btn('Edit device','editDevice',key.name) + '</div></details>';
+      btn('Edit device','editDevice',key.name) + btn('Update via USB','updateBoard',key.name) + '</div></details>';
 }
 
 function keyRow(x) {
@@ -1811,7 +1908,8 @@ function allowRows(d) {
   return d.activeIPs.map(ip => row(ip, 'Permanent allow · All applications', 'Read-only')).join('') +
     (d.activeAllows.length
       ? blank('Unexpired grants are shown even while paused or blocked. Other grants can still allow the same IP.') +
-        d.activeAllows.map(x => row(x.ip + ' · ' + x.kind + ' · ' + x.name,
+        d.activeAllows.map(x => row(x.ip + ' · ' + x.kind + ' · ' +
+          (x.kind === 'Browser' ? '' : (x.owner || 'Independent') + ' · ') + x.name,
           x.apps.join(', ') + ' · Expires ' + when(x.until),
           x.permanent ? 'Permanent network' : btn('Revoke', 'revokeAllow', x.ref, 'danger'))).join('')
       : blank('No temporary grants.'));
@@ -2062,7 +2160,8 @@ function panel(d) {
             .join(''),
       );
     case 'Devices':
-      return section('IoT devices', btn('Add IoT device', 'newDevice') +
+      return section('IoT devices', '<div class="actions">' + btn('Add IoT device', 'newDevice') +
+        btn('Install firmware','firmware','factory') + btn('Update via USB','firmware','update') + '</div>' +
         blank('Changes arrive at the next successful check-in. Sleeping devices wake at least 20 minutes before access expires. Overdue means 10 minutes late. Commands expire one hour after the expected check-in or one hour after queuing, whichever is later. Sent means issued at check-in, without confirmation from the board.') +
         (d.keys.filter(k => k.companion).map(companionCard).join('') ||
           blank('Devices appear after their first successful check-in with firmware 0.3.1 or later.'))) +
@@ -2089,6 +2188,20 @@ function panel(d) {
     case 'Access': {
       const p = d.countryPolicy || {};
       return (
+        section(
+          'Active allows and limits',
+          allowRows(d) +
+            blank(
+              'Hours · ' +
+                d.effective.authorization_hours +
+                ' / Failed attempts · ' +
+                d.effective.max_failed_attempts +
+                ' / Window · ' +
+                d.effective.lockout_minutes +
+                ' min',
+            ),
+        ) +
+        '<h1>Access Rules</h1>' +
         accessGuide() +
         section(
           'Allow · Permanent IPs and networks',
@@ -2106,19 +2219,6 @@ function panel(d) {
                   number('API lockout minutes', 'lock', d.settings.lockout_minutes, 1, 1440),
                 ),
               'Save access policy',
-            ),
-        ) +
-        section(
-          'Active allows and limits',
-          allowRows(d) +
-            blank(
-              'Hours · ' +
-                d.effective.authorization_hours +
-                ' / Failed attempts · ' +
-                d.effective.max_failed_attempts +
-                ' / Window · ' +
-                d.effective.lockout_minutes +
-                ' min',
             ),
         ) +
         domainsSection(d) +
@@ -2713,6 +2813,13 @@ document.addEventListener('click', async (e) => {
         blank('At the next check-in the device restarts and tests the resolver without fallback. It saves the change only after a successful HTTPS check-in. Otherwise it keeps the previous settings.'), 'Queue DNS test', id));
       return bindResolver(dialog.querySelector('form'));
     }
+    if (op === 'firmware' || op === 'updateBoard') {
+      if (button.form && !confirm('Leave setup and discard any unsent settings?')) return;
+      await releaseBoard();
+      return firmwareDialog(op === 'updateBoard' ? 'update' : id,op === 'updateBoard' ? d.keys.find(k=>k.name===id) : null);
+    }
+    if (op === 'startFlash') return await flashBoard(id);
+    if (op === 'finishFlash') { dialog.close(); tab = 'Devices'; return await refresh(); }
     if (op === 'newDevice') return deviceEditor();
     if (op === 'connectBoard') return await connectBoard(button.form);
     if (op === 'addWifi') {

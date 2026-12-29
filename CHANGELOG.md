@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install blank ESP32-C3 SuperMinis and update existing companions over USB from Admin. GitHub Actions packages both firmware images and their checksums with each published container.
+
 - Rename devices and API keys independently without rotating credentials. Edit multiple settings and Wi-Fi priorities in one encrypted update with ESP32 firmware 0.7.0.
 
 - Distinguish requested and reported schedules. ESP32 firmware 0.6.1 confirms schedule changes promptly and preserves check-ins with older servers.
