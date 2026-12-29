@@ -625,6 +625,7 @@ function adminGate(s) {
   }
 }
 const tabs = ['Overview', 'Users', 'Apps', 'Devices', 'API keys', 'Access', 'Requests', 'Settings', 'Audit'];
+if (tabs.includes(history.state?.tab)) tab = history.state.tab;
 const blank = (t) => '<p>' + esc(t) + '</p>';
 const assetField = (label, key, src) =>
   field(label, key, '', 'file', 'accept="image/png,image/jpeg,image/webp"') +
@@ -1666,7 +1667,10 @@ function blockEditor(d, op, id) {
       toggle('Override permanent allows', 'override', rule?.override) +
       enforcement(rule ? !rule.monitor : !bulk, 'deny rule'), 'Save rule', rule?.id || ''));
 }
-let settingsPage = 'Appearance';
+let settingsPage = history.state?.settingsPage || 'Appearance';
+function rememberPage() {
+  history.replaceState({ tab, settingsPage }, '');
+}
 /** Offer the scope catalog, all scopes or a manually entered ID. */
 function diagnosticForm(d) {
   const domains = d.domains.map(x=>'<option value="' + esc(x.id) + '">' +
@@ -2072,14 +2076,21 @@ function panel(d) {
       .map(auditRow)
       .join('');
   switch (tab) {
-    case 'Overview':
+    case 'Overview': {
+      const subnets = d.activeIPs.filter(ip => ip.includes('/') && !ip.endsWith(ip.includes(':') ? '/128' : '/32')).length;
+      const serviceIPs = new Set(d.activeAllows.filter(entry => entry.kind !== 'Browser').map(entry => entry.ip));
+      const counts = (...items) => grid(...items.map(([label, count]) =>
+        section(label, '<div class="count">' + count + '</div>')));
       return (
-        grid(
-          ...[
-            ['Users', d.users.length],
-            ['Remembered devices', d.devices.length],
-            ['Active user IPs', active.length],
-          ].map(([k, n]) => section(k, '<div class="count">' + n + '</div>')),
+        counts(
+          ['Users', d.users.length],
+          ['Remembered devices', d.devices.length],
+          ['Active user IPs', new Set(active.map(u => u.grant.ip)).size],
+        ) +
+        counts(
+          ['Permanent subnets', subnets],
+          ['Permanent IPs', d.activeIPs.length - subnets],
+          ['API and DNS IPs', serviceIPs.size],
         ) +
         buildPanel(d.build) +
         managementPanel(d) +
@@ -2104,6 +2115,7 @@ function panel(d) {
         ) +
         section('Recent activity', audit(6))
       );
+    }
     case 'Requests':
       return section('Pending review',blank('Requests expire after 24 hours. Verify the requester independently. For a new contact, create a user first.')+
         (d.requests.map(q=>row(q.ref+' · '+q.email,[d.users.some(u=>u.email?.toLowerCase()===q.email)?'Email on file':'Unknown email',q.ip,when(q.at),q.device,q.message,...(q.related||[]).map(x=>x.ref+" · "+x.ip)].filter(Boolean).join(' · '),
@@ -2309,6 +2321,7 @@ function panel(d) {
           : blank('Add a time-based code to password sign-in and choose whether passkeys need one too.') +
               form('mfaStart', password('Current password', 'current'), 'Show setup QR code')),
       };
+      if (typeof settingsPage !== 'string' || !Object.hasOwn(pages, settingsPage)) settingsPage = 'Appearance';
       return menuToggle('settings-sections', settingsPage) +
         '<nav id="settings-sections" class="settings-menu admin-menu" aria-label="Settings sections">' +
         Object.keys(pages).map(label => btn(label, 'settingPage', label, label === settingsPage ? 'active' : '')).join('') +
@@ -2401,6 +2414,7 @@ function admin(d) {
     (d.auditWarning ? blank('Audit storage reported an error. Check disk space and permissions.') : '') +
     panel(d) +
     '</main>';
+  rememberPage();
   root.querySelectorAll('.palette').forEach(previewPalette);
   root.querySelectorAll('.country-picker').forEach(renderSelectedCountries);
   if (tab === 'Overview' && d.build) void updateStatus();
@@ -2424,6 +2438,9 @@ async function refresh() {
       }
       admin(current.data);
     } else {
+      tab = 'Overview';
+      settingsPage = 'Appearance';
+      history.replaceState(null, '');
       auditFilters = {};
       auditPage = 1;
       adminGate(current);
@@ -2765,6 +2782,7 @@ document.addEventListener('click', async (e) => {
     }
     if (op === 'settingPage') {
       settingsPage = id;
+      rememberPage();
       root.querySelector('[aria-controls="settings-sections"] span').textContent = id;
       for (const page of root.querySelectorAll('[data-setting]')) page.hidden = page.dataset.setting !== id;
       for (const item of root.querySelectorAll('[data-op="settingPage"]')) {

@@ -3,7 +3,11 @@
   box-sizing: border-box;
 }
 /* Knocknock theme defaults. The browser applies saved palette variables at runtime. */
+@supports not (scrollbar-gutter: stable) {
+  html { overflow-y: scroll; }
+}
 :root {
+  scrollbar-gutter: stable;
   --accent: #12765b;
   --paper: #fff;
   --ink: #162825;
