@@ -256,6 +256,8 @@ dialog {
   border-radius: 12px;
 }
 .companion .actions { flex-wrap: wrap; margin-top: 12px; }
+#flashStatus { margin: 16px 0; overflow-wrap: anywhere; font-weight: 600; }
+#flashProgress { width: 100%; accent-color: var(--accent); margin-bottom: 16px; }
 dialog .device-qr {
   display: block;
   margin: 0 auto;

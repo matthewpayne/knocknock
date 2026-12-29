@@ -424,6 +424,31 @@ async function test() {
   await admin('settings', { ...settings, brand: { ...settings.brand, pageTitle: 'x'.repeat(101) } }, 400);
   // Verify the initial HTML, palettes and browser assets before changing access rules.
   const get = path => fetch(url + path, { headers: { peer: ip, 'x-forwarded-proto': 'https' } });
+  const firmware = (file,cookie=cookies.admin,peer=lan)=>fetch(url+'/firmware/'+file,
+    {headers:{mode:'admin',peer,cookie,'x-forwarded-proto':'https'}});
+  assert.equal((await get('/firmware/installer.mjs')).status,404);
+  assert.equal((await firmware('installer.mjs','')).status,401);
+  assert.equal((await firmware('installer.mjs',cookies.admin,ip)).status,403);
+  assert.equal((await firmware('other.bin')).status,404);
+  for (const asset of ['installer.mjs','esptool.mjs']) {
+    const module = await firmware(asset);
+    assert.equal(module.status,200);
+    assert.match(module.headers.get('content-type'),/javascript/);
+    assert.ok((await module.text()).includes('ESPLoader'));
+  }
+  const available = (await admin('state')).data.firmware;
+  assert.equal((await user('state')).firmware,undefined);
+  const firmwareManifest = await firmware('manifest.json');
+  assert.equal(firmwareManifest.status,available ? 200 : 404);
+  if (available) {
+    const pkg = await firmwareManifest.json();
+    assert.equal(pkg.version,available);
+    for (const mode of ['factory','update']) {
+      const file = await firmware(mode+'.bin');
+      assert.equal(file.headers.get('cache-control'),'no-store');
+      assert.equal(crypto.createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex'),pkg[mode].sha256);
+    }
+  }
   const palette = {soft:'#000000',paper:'#212121',ink:'#ffffff',mute:'#eeeeee',line:'#444444',
     accent:'#abcdef',button:'#111111',chrome:'#112233'};
   const brand = {...settings.brand, pageTitle:'A & <Test>', theme:'auto', palettes:{light:palette,dark:palette}};
@@ -609,6 +634,7 @@ async function test() {
     const allows = async () => (await admin('state')).data.activeAllows;
     const ipv6 = '2606:4700:4700::1111';
     const dnsGrant = (await allows()).find(x => x.kind === 'DNS' && x.ip === ipv6);
+    assert.equal(dnsGrant.owner, 'Alex');
     assert.equal(verify(ipv6), 204);
     const previous = process.env.PERMANENT_IPS;
     try {
@@ -814,6 +840,7 @@ async function test() {
     await admin('deviceCommand', {id:'linked', command:'restart'});
     assert.equal(verify(address),204);
     const apiGrant = (await allows()).find(x => x.kind === 'API key' && x.name === 'linked');
+    assert.equal(apiGrant.owner, 'Alex');
     await admin('revokeAllow', { id: apiGrant.ref });
     const revoked = latest();
     assert.equal(revoked.ip, lan);

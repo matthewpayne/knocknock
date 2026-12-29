@@ -3,10 +3,12 @@
   "version": "2.1.0",
   "private": true,
   "scripts": {
-    "test": "node tests/app.test.js && node tests/portal.test.js && node tests/updates.test.js",
+    "test": "node tests/app.test.js && node tests/portal.test.js && node tests/updates.test.js && node tests/firmware.test.mjs",
+    "firmware:package": "node scripts/package-firmware.js",
     "start": "node src/app.js"
   },
   "dependencies": {
+    "@espressif/esptool-js": "0.8.3",
     "@fluentui/svg-icons": "1.1.348",
     "@simplewebauthn/server": "13.3.3",
     "otpauth": "9.6.0",

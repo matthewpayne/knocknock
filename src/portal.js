@@ -441,9 +441,9 @@ function publicInfo(s, key, ip) {
  */
 function activeAllows(s, config, grants, permanent) {
   const now = Date.now(), entries = [];
-  function add(kind, source, name, ip, apps, until, revision) {
+  function add(kind, source, name, ip, apps, until, revision, owner) {
     const ref = hash(JSON.stringify([kind, source, ip, until, revision]));
-    entries.push({ ref, kind, source, name, ip, apps, until, permanent: permanent.matches(ip) });
+    entries.push({ ref, kind, source, name, owner, ip, apps, until, permanent: permanent.matches(ip) });
   }
   for (const u of s.users) {
     if (!u.enabled || !u.apps.length || !(u.grant?.until > now)) continue;
@@ -456,7 +456,7 @@ function activeAllows(s, config, grants, permanent) {
     if (!apps.length) continue;
     const g = grants.find(x => x.digest === k.digest && x.revision === k.revision &&
       Number.isSafeInteger(x.until) && x.until > now && x.until <= now + 720 * 3600000);
-    if (g) add('API key', k.name, k.name, g.ip, apps, g.until, [k.digest, k.revision]);
+    if (g) add('API key', k.name, k.name, g.ip, apps, g.until, [k.digest, k.revision], domains.owner(s,k));
   }
   for (const d of s.domains || []) {
     if (d.mode === 'monitor' || !domains.active(s, d, now)) continue;
@@ -464,7 +464,7 @@ function activeAllows(s, config, grants, permanent) {
       if (!(record.validUntil > now)) continue;
       for (const ip of record.ips)
         add('DNS', d.id, d.host, ip, domains.scopes(s, d),
-          Math.min(record.validUntil, d.expires || Infinity), [d.revision, record.validUntil]);
+          Math.min(record.validUntil, d.expires || Infinity), [d.revision, record.validUntil], domains.owner(s,d));
     }
   }
   return entries;
@@ -492,6 +492,14 @@ function revokeAllow(s, ref) {
   return entry;
 }
 
+// Local development checkouts may omit the generated package.
+function firmwareVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname,'../firmware/dist/manifest.json'),'utf8'));
+    if (pkg.board === 'esp32-c3-supermini' && /^\d+\.\d+\.\d+$/.test(pkg.version)) return pkg.version;
+  } catch { /* An unavailable installer must never block administration. */ }
+}
+
 /** Build the signed-in view without PIN verifiers, bearer digests or MFA secrets. */
 function adminInfo(s, management) {
   const c = read('config'),
@@ -504,6 +512,7 @@ function adminInfo(s, management) {
     daysMax: s.daysMax,
     paused: !!s.paused,
     build: updates.installed,
+    firmware: firmwareVersion(),
     management,
     username: s.admin.name,
     mfa: !!s.admin.secret,
@@ -1697,6 +1706,23 @@ async function handle(req, res, admin, ip, proxy) {
     if (portal) {
       const decision = network.decide(ip, 'public', portal);
       if (decision.blocked) return denials.respond(req, res, portal, ip, decision);
+    }
+    if (admin && req.method === 'GET' && req.url.startsWith('/firmware/')) {
+      const cookie = (req.headers.cookie || '').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName(true)+'='));
+      check(sessions.get(hash(cookie?.split('=')[1] || ''))?.end > Date.now(), 'Sign in again', 401);
+      const assets = {
+        '/firmware/installer.mjs':['../public/js/firmware.mjs','text/javascript'],
+        '/firmware/esptool.mjs':[require.resolve('@espressif/esptool-js/bundle.js'),'text/javascript'],
+        '/firmware/manifest.json':['../firmware/dist/manifest.json','application/json'],
+        '/firmware/factory.bin':['../firmware/dist/factory.bin','application/octet-stream'],
+        '/firmware/update.bin':['../firmware/dist/update.bin','application/octet-stream'],
+      };
+      check(Object.hasOwn(assets,req.url),'Unknown firmware file',404);
+      const [asset,type] = assets[req.url];
+      const filename = path.resolve(__dirname,asset);
+      check(fs.existsSync(filename),'Firmware unavailable in this build',404);
+      res.setHeader('Content-Type',type);
+      return res.end(fs.readFileSync(filename));
     }
     if (req.method === 'GET' && webAsset(req.url, res, (portal || store()).brand)) return;
     const symbol = /^\/fluent\/([a-z0-9_]+)\.svg$/.exec(req.url);
