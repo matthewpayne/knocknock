@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Knock companion: persistent configuration, physically enabled setup and HTTPS renewal.
 #include <Arduino.h>
+#include <esp_mac.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -18,7 +19,15 @@
 #include <mbedtls/pkcs5.h>
 #include <mbedtls/gcm.h>
 
-constexpr char VERSION[] = "0.7.0";
+constexpr char VERSION[] = "0.8.0";
+bool keyPending = false;
+String keyBoardId() {
+  uint8_t mac[6];
+  if (esp_efuse_mac_get_default(mac) != ESP_OK) return "";
+  char id[13];
+  snprintf(id, sizeof(id), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  return String(id);
+}
 constexpr int BUTTON = 9, LED = 8; // SuperMini: BOOT and active-low blue LED.
 constexpr uint32_t SETUP_MS = 600000, RENEW_MS = 300000, RETRY_MS = 900000;
 Preferences prefs;
@@ -157,13 +166,27 @@ bool saveSettings(const Settings &s, bool restart = true) {
 }
 void loadConfig() {
   const bool sealed = prefs.isKey(vault::sealed);
-  if (sealed && vault::slot < 0) vault::slot = 4;
+  // A protected key's purpose alone cannot identify its owner. Require a
+  // physical USB opt-in after erasure before any use of an unfamiliar KEY4.
+  const bool trusted = prefs.getBool("trust-key4", false);
+  if (vault::slot < 0 && (sealed || trusted)) vault::slot = 4;
+  if (vault::slot >= 0 && !vault::compatible(vault::slot)) {
+    badRecord = true;
+    storageReady = false;
+    return;
+  }
+  if (vault::slot < 0 && !esp_efuse_key_block_unused(EFUSE_BLK_KEY4)) {
+    keyPending = vault::compatible(4) && keyBoardId().length() == 12;
+    badRecord = !keyPending;
+    storageReady = false;
+    return;
+  }
   if (!sealed && !prefs.isKey(vault::plain)) return;
   String record;
   if (!vault::read(prefs, record) || !decodeSettings(record, settings)) {
     badRecord = true;
   } else if (vault::slot >= 0 && prefs.isKey(vault::plain)) {
-    // Only an explicitly keyed build can migrate. Keep the original until verified.
+    // Only a verified slot with an explicit policy can migrate. Keep the original until verified.
     badRecord = sealed ? !prefs.remove(vault::plain) : !vault::write(prefs, record);
   }
   if (badRecord) {
@@ -394,6 +417,7 @@ void registerRoutes() {
 void reportStatus() {
   lastReport = millis();
   Serial.printf("[Knocknock %s] uptime=%lus profiles=%d ", VERSION, (unsigned long)(lastReport / 1000), settings.count);
+  if (keyPending) { Serial.println("KEY4 confirmation required " + keyBoardId()); return; }
   if (badRecord) { Serial.println("Settings locked or invalid. Check the storage key and firmware."); return; }
   if (!storageReady) { Serial.println("Storage unavailable"); return; }
   Serial.print(vault::slot >= 0 ? "storage=hardware-key " : "storage=plaintext ");
@@ -614,6 +638,25 @@ void loop() {
   uint32_t now = millis();
   if (rebootPending && (int32_t)(now - rebootAt) >= 0) ESP.restart();
   if (now - lastReport >= 10000) reportStatus();
+  if (keyPending && !rebootPending) {
+    // No Wi-Fi setup or credential writes until ownership is confirmed.
+    for (int budget = 80; budget && Serial.available(); --budget) {
+      char c = Serial.read();
+      if (c == '\r') continue;
+      if (c != '\n') {
+        if (serialLine.length() < 80) serialLine += c;
+        continue;
+      }
+      String id = keyBoardId();
+      if (id.length() == 12 && serialLine == "KNOCK/1 ENABLE-KEY4 " + id &&
+          vault::compatible(4) && prefs.putBool("trust-key4", true)) {
+        Serial.println("KNOCK/1 KEY4 confirmed");
+        restartSoon();
+        break;
+      }
+      serialLine = "";
+    }
+  }
   if (!storageReady) { delay(50); return; }
   if (remote::testing) {
     if (now >= 160000 || digitalRead(BUTTON) == LOW) remote::finish(false);
@@ -648,14 +691,6 @@ void loop() {
       if (c != '\n') {
         if (serialLine.length() < 64) serialLine += c;
         continue;
-      }
-      // Physical USB opt-in only. The firmware never burns a key.
-      if (serialLine == "KNOCK/1 ENABLE-KEY4" && vault::slot < 0 && prefs.isKey(vault::plain) &&
-          !prefs.isKey(vault::sealed)) {
-        vault::slot = 4;
-        bool ok = saveSettings(settings);
-        Serial.println(ok ? "Migration verified" : "Migration failed");
-        restartSoon();
       }
       if (serialLine == "KNOCK/1 TEST-CLOUDFLARE" && !testFallback &&
           settings.dns.mode == "auto" && settings.dns.fallback == "off" &&

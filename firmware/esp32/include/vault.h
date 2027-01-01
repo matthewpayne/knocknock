@@ -17,11 +17,15 @@ constexpr char sealed[] = "sealed-v1";
 constexpr char context[] = "Knocknock/ESP32/settings/v1";
 constexpr size_t nonceSize = 12, tagSize = 16, overhead = nonceSize + tagSize;
 
-inline bool protectedKey(int index, uint8_t *key) {
+inline bool compatible(int index) {
   if (index < 0 || index > 5) return false;
   auto block = static_cast<esp_efuse_block_t>(EFUSE_BLK_KEY0 + index);
-  if (esp_efuse_get_key_purpose(block) != ESP_EFUSE_KEY_PURPOSE_HMAC_UP ||
-      !esp_efuse_get_key_dis_read(block) || !esp_efuse_get_key_dis_write(block)) return false;
+  return esp_efuse_get_key_purpose(block) == ESP_EFUSE_KEY_PURPOSE_HMAC_UP &&
+    esp_efuse_get_key_dis_read(block) && esp_efuse_get_key_dis_write(block);
+}
+
+inline bool protectedKey(int index, uint8_t *key) {
+  if (!compatible(index)) return false;
   return esp_hmac_calculate(static_cast<hmac_key_id_t>(index), context, sizeof(context)-1, key) == ESP_OK;
 }
 

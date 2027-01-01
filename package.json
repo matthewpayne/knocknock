@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "test": "node tests/app.test.js && node tests/portal.test.js && node tests/updates.test.js && node tests/firmware.test.mjs",
+    "usb:local": "node scripts/usb-local.js",
     "firmware:package": "node scripts/package-firmware.js",
     "start": "node src/app.js"
   },
