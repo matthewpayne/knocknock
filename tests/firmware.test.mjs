@@ -8,8 +8,10 @@ import {connectBoard, inspect, nextSlot, program, verifyImage} from '../public/j
 for (const [manual,expected] of [[false,'default_reset'],[true,'no_reset']]) {
   const attempts = [];
   const loader = {main: async mode => { attempts.push(mode); throw new Error('Guru Meditation Error'); }};
-  await assert.rejects(connectBoard(loader,manual,()=>{}),/Guru Meditation/);
-  assert.deepEqual(attempts,[expected]);
+  await assert.rejects(connectBoard(loader,manual,()=>{},'update'),/Guru Meditation/);
+  loader.detectChip = async reset => attempts.push(reset);
+  await connectBoard(loader,manual,()=>{},'factory');
+  assert.deepEqual(attempts,[expected,expected]);
 }
 
 const read = name=>fs.readFileSync(new URL('../firmware/dist/'+name,import.meta.url));
@@ -54,16 +56,22 @@ const loader = {
     options.reportProgress(0,data.length,data.length);
   },
 };
+const commands = [];
+const rom = {...loader,IS_STUB:false,ESP_SPI_ATTACH:13,checkCommand:async (_,op,data)=>commands.push([op,data.length])};
+await assert.rejects(inspect(rom,manifest,'update'));
 for (const overrides of [
-  {chip:{CHIP_NAME:'ESP32-S3'}}, {secureDownloadMode:true}, {IS_STUB:false},
+  {chip:{CHIP_NAME:'ESP32-S3'}}, {secureDownloadMode:true}, {IS_STUB:true}, {syncStubDetected:true},
   {detectFlashSize:async()=>'8MB'},
   {getSecurityInfo:async()=>({chipId:5,flashCryptCnt:1,parsedFlags:{}})},
   {getSecurityInfo:async()=>({chipId:5,flashCryptCnt:0,parsedFlags:{SECURE_BOOT_EN:true}})},
-]) await assert.rejects(inspect({...loader,...overrides},manifest,'factory'));
+]) await assert.rejects(inspect({...rom,...overrides},manifest,'factory'));
 assert.deepEqual(writes,[]);
-await inspect(loader,manifest,'factory');
-await program(loader,factory,null,()=>{});
-await assert.rejects(inspect(loader,manifest,'factory'),/not blank/);
+commands.length = 0;
+await inspect(rom,manifest,'factory');
+assert.deepEqual(commands,[[13,8],[11,24]]);
+assert.equal(rom.FLASH_WRITE_SIZE,1024);
+await program(rom,factory,null,()=>{});
+await assert.rejects(inspect(rom,manifest,'factory'),/not blank/);
 flash.fill(0x5a,0x9000,0xe000);
 const preserved = Buffer.from(flash.subarray(0,0xe000));
 const {plan} = await inspect(loader,manifest,'update');
