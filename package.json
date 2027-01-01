@@ -16,7 +16,7 @@
   "dependencies": {
     "@espressif/esptool-js": "0.8.3",
     "@fluentui/svg-icons": "1.1.348",
-    "@simplewebauthn/server": "13.3.3",
+    "@simplewebauthn/server": "14.2.1",
     "otpauth": "9.6.0",
     "qrcode": "1.5.4"
   }
