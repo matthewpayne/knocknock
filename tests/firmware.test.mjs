@@ -3,7 +3,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
-import {inspect, nextSlot, program, verifyImage} from '../public/js/firmware.mjs';
+import {connectBoard, inspect, nextSlot, program, verifyImage} from '../public/js/firmware.mjs';
+
+for (const [manual,expected] of [[false,'default_reset'],[true,'no_reset']]) {
+  const attempts = [];
+  const loader = {main: async mode => { attempts.push(mode); throw new Error('Guru Meditation Error'); }};
+  await assert.rejects(connectBoard(loader,manual,()=>{}),/Guru Meditation/);
+  assert.deepEqual(attempts,[expected]);
+}
 
 const read = name=>fs.readFileSync(new URL('../firmware/dist/'+name,import.meta.url));
 const hash = data=>createHash('sha256').update(data).digest('hex');
