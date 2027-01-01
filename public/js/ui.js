@@ -913,18 +913,21 @@ function firmwareDialog(mode, item) {
       '<div id="flashStatus" role="status">Ready to check hardware</div>' +
       '<progress id="flashProgress" aria-label="Firmware installation" max="100" value="0" hidden></progress>' +
       '<div class="actions">' + btn('Choose USB board','startFlash',mode,'primary') + '</div>' +
-      '<details><summary>Board missing or asleep?</summary>' +
-      blank('Hold BOOT, tap RESET and release BOOT. Select the Espressif USB port. After flashing, tap RESET again if needed.') + '</details>' :
+      '<details id="manualBoot"><summary>Manual BOOT mode</summary>' +
+      blank('Hold BOOT, tap RESET and release BOOT. Then choose the Espressif USB port below to connect without another reset. Tap RESET after flashing if needed.') +
+      btn('Connect without reset','manualFlash',mode) + '</details>' :
       blank(version ? 'Use desktop Edge or Chrome over HTTPS with Web Serial enabled.' :
         'Deploy an image containing the firmware package or build it locally.')));
 }
 
-async function flashBoard(mode) {
+async function flashBoard(mode,manual=false) {
   const status = dialog.querySelector('#flashStatus'), bar = dialog.querySelector('#flashProgress');
   const close = dialog.querySelector('[data-op=close]');
   const prevent = e => e.preventDefault();
   const unload = e => { e.preventDefault(); e.returnValue = ''; };
-  let approved = false;
+  const controls = dialog.querySelectorAll('[data-op=startFlash], [data-op=manualFlash]');
+  controls.forEach(button => button.disabled = true);
+  let approved = false, stage = 'Opening USB port';
   close.disabled = true;
   dialog.addEventListener('cancel',prevent);
   window.addEventListener('beforeunload',unload);
@@ -932,6 +935,7 @@ async function flashBoard(mode) {
     const port = await navigator.serial.requestPort({filters:[c3Filter]});
     const {install,checkBoot} = await import('/firmware/installer.mjs');
     const progress = (label,percent) => {
+      stage = label;
       status.textContent = label + (percent ? ' · ' + Math.floor(percent) + '%' : '…');
       bar.hidden = false;
       if (percent) bar.value = percent;
@@ -944,7 +948,7 @@ async function flashBoard(mode) {
         'Install Knocknock ' + version + ' on this blank SuperMini?' :
         'Write Knocknock ' + version + ' to the inactive slot and restart this board? Saved settings will be kept.'));
       return approved;
-    });
+    },manual);
     if (!result) {
       bar.hidden = true;
       status.textContent = 'Cancelled before writing.';
@@ -962,10 +966,16 @@ async function flashBoard(mode) {
         btn('Refresh devices','finishFlash','','primary')));
   } catch (error) {
     bar.hidden = true;
+    const panic = /Guru Meditation|illegal instruction/i.test(error.message);
+    const recovery = dialog.querySelector('#manualBoot');
+    if (panic && !approved && recovery) recovery.open = true;
     status.textContent = error.name === 'NotFoundError' && !approved ? 'No USB board selected.' :
       (approved ? 'Write interrupted. Check the board before retrying. ' : 'No firmware written. ') +
-      error.message + ' Close Serial Monitor and check the USB cable.';
+      stage + ' failed. ' + error.message +
+      (panic && !approved ? (manual ? ' Report this step and the board model before retrying.' :
+        ' Try manual BOOT mode below.') : '');
   } finally {
+    controls.forEach(button => button.disabled = false);
     close.disabled = false;
     dialog.removeEventListener('cancel',prevent);
     window.removeEventListener('beforeunload',unload);
@@ -2836,7 +2846,7 @@ document.addEventListener('click', async (e) => {
       await releaseBoard();
       return firmwareDialog(op === 'updateBoard' ? 'update' : id,op === 'updateBoard' ? d.keys.find(k=>k.name===id) : null);
     }
-    if (op === 'startFlash') return await flashBoard(id);
+    if (op === 'startFlash' || op === 'manualFlash') return await flashBoard(id,op === 'manualFlash');
     if (op === 'finishFlash') { dialog.close(); tab = 'Devices'; return await refresh(); }
     if (op === 'newDevice') return deviceEditor();
     if (op === 'connectBoard') return await connectBoard(button.form);

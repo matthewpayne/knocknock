@@ -108,8 +108,14 @@ async function asset(name) {
   return res;
 }
 
+// A board placed in download mode with BOOT must stay there during sync.
+export async function connectBoard(loader,manual,progress) {
+  progress('Connecting to the ESP32 bootloader',0);
+  await loader.main(manual ? 'no_reset' : 'default_reset');
+}
+
 /** Keep the same serial handle from detection through explicit confirmation. */
-export async function install(port,mode,progress,approve) {
+export async function install(port,mode,progress,approve,manual=false) {
   progress('Checking the firmware package',0);
   const manifest = await (await asset('manifest.json')).json();
   const bytes = new Uint8Array(await (await asset(mode+'.bin')).arrayBuffer());
@@ -117,11 +123,14 @@ export async function install(port,mode,progress,approve) {
   const {ESPLoader,Transport} = await import('./esptool.mjs');
   const transport = new Transport(port);
   const loader = new ESPLoader({transport,baudrate:115200,romBaudrate:115200,
-    terminal:{clean(){},write(){},writeLine(){}}});
+    terminal:{clean(){},write(){},writeLine(line){
+      if (line === "Uploading stub...") progress("Uploading the USB helper to RAM",0);
+      if (line === "Running stub...") progress("Starting the USB helper",0);
+      if (line === "Stub running...") progress("Connecting to flash memory",0);
+    }}});
   let connected = false, written = false, reset = false;
   try {
-    progress('Connecting to the ESP32 bootloader',0);
-    await loader.main();
+    await connectBoard(loader,manual,progress);
     connected = true;
     progress('Checking hardware and flash layout',0);
     const {mac,plan} = await inspect(loader,manifest,mode);
