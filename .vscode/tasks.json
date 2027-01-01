@@ -1,0 +1,102 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Knocknock: Run local portals",
+      "type": "npm",
+      "script": "dev",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Knocknock: Run demo portals",
+      "type": "npm",
+      "script": "dev:demo",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Knocknock: Test local portals",
+      "type": "npm",
+      "script": "test:dev",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Knocknock: Run repository tests",
+      "type": "npm",
+      "script": "test",
+      "problemMatcher": [],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Knocknock: Package USB firmware",
+      "type": "npm",
+      "script": "firmware:package",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Knocknock: Reset personal profile (archive first)",
+      "type": "npm",
+      "script": "dev:reset",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Knocknock: Install locked dependencies",
+      "type": "shell",
+      "command": "npm ci --ignore-scripts",
+      "windows": {
+        "command": "npm.cmd ci --ignore-scripts"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Knocknock: USB installer",
+      "type": "npm",
+      "problemMatcher": [],
+      "script": "usb:local"
+    },
+    {
+      "label": "Knocknock: Import local access rules",
+      "type": "process",
+      "command": "node",
+      "args": [
+        "scripts/dev.js",
+        "--import",
+        "${input:configFile}"
+      ],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "configFile",
+      "type": "promptString",
+      "description": "Absolute path to a version 1 config.json (limits and IP rules only)"
+    }
+  ]
+}

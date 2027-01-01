@@ -4,6 +4,9 @@
 !/Dockerfile
 !/package.json
 !/package-lock.json
+!/.vscode/
+!/.vscode/tasks.json
+!/.vscode/launch.json
 !/src/
 !/src/app.js
 !/src/device-dns.js
@@ -12,6 +15,7 @@
 !/src/denials.js
 !/src/updates.js
 !/tests/
+!/tests/dev.test.js
 !/tests/app.test.js
 !/tests/updates.test.js
 !/tests/portal.test.js
@@ -23,6 +27,7 @@
 !/public/css/style.css
 !/public/index.html
 !/scripts/
+!/scripts/dev.js
 !/scripts/release.js
 !/scripts/package-firmware.js
 !/scripts/usb-local.js
