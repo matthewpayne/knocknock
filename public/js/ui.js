@@ -588,7 +588,10 @@ function adminGate(s) {
   if (s.setup) {
     gate(
       fallback,
-      '<h1>Set up Knocknock</h1><p>Use the one-time setup key from the container shell. You can change these settings later.</p><pre>cat /data/setup.json</pre>' +
+      '<h1>Set up Knocknock</h1>' +
+        (document.querySelector('[data-local-development]') ?
+          '<p>Use the one-time setup key printed in your local terminal or VS Code Debug Console. Keep the prefilled portal URL.</p>' :
+          '<p>Use the one-time setup key from the container shell. You can change these settings later.</p><pre>cat /data/setup.json</pre>') +
         form(
           'setup',
           '<fieldset><legend>1 · Administrator</legend>' +

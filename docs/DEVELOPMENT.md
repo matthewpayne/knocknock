@@ -22,6 +22,71 @@ The suites run in separate Node processes. Test data directories are created rel
 
 For a UI change, also run `node --check public/js/ui.js` and `node --check public/js/icons.js`. Syntax checks do not exercise browser interactions.
 
+## Run both portals locally
+
+Use Node.js 22, Git for Windows or OpenSSL 1.1.1+, and a desktop browser.
+Run `npm ci --ignore-scripts` once, then `npm run dev`. No Traefik, Docker,
+production configuration or existing account is required. The terminal
+prints both URLs, the certificate fingerprint and a one-time setup key.
+Open Admin first, create a local administrator with that key and leave
+the public URL prefilled. Use a test password. In Users, create an
+invitation to exercise the visitor flow. Never share the setup key.
+
+| Command | Admin | Visitor |
+| --- | --- | --- |
+| `npm run dev` | [Personal Admin](https://knock-admin.localhost:8443) | [Personal portal](https://knock.localhost:8443) |
+| `npm run dev:demo` | [Demo Admin](https://knock-admin-demo.localhost:8444) | [Demo portal](https://knock-demo.localhost:8444) |
+
+The demo has its own setup key. On first use it creates fictional users, an
+application, a remembered device, a grant and a sample subnet. The example
+application URL is intentionally unreachable. Both profiles persist between
+runs. Node watches loaded server modules and restarts when they change,
+ending active in-memory sessions. Refresh after editing CSS or browser JS.
+Restart after editing the HTML shell. Stop the server with Ctrl+C.
+
+### HTTPS and private data
+
+Each profile generates a self-signed certificate in its own `certificates`
+folder. The launcher never installs a certificate authority or changes browser
+trust settings. Browsers can show a certificate warning. For trusted HTTPS
+and passkey testing, supply a locally trusted certificate and matching private
+key named `cert.pem` and `key.pem` covering both hostnames of the profile.
+Keep certificate keys private. Use a browser that resolves subdomains of
+`.localhost` to loopback.
+
+On Windows the profile folders are `%LOCALAPPDATA%\Knocknock\dev` and
+`%LOCALAPPDATA%\Knocknock\demo`. Elsewhere look under
+`$XDG_STATE_HOME/Knocknock` or `~/.local/state/Knocknock`. Each profile's
+`data` folder contains the standard config.json, portal.json, setup.json
+(until setup), authorizations.json and audit database. Edit settings through
+Admin. Never copy deployment data or credentials here.
+
+- Stop the selected server before importing or resetting.
+- `npm run dev:import -- "path/to/config.json"` replaces only numeric access
+  limits and permanent IP rules from a version 1 file after typing `IMPORT`.
+  It excludes API keys, accounts, sessions and branding. Use synthetic data.
+- `npm run dev:reset` archives the personal data folder and initializes an
+  empty profile after typing `RESET`. Use `npm run dev:reset -- --demo` to
+  recreate demo data instead. Archives contain private settings.
+- `npm run test:dev` tests both host boundaries with disposable local data.
+
+Only loopback accepts requests. The launcher simulates the proxy using
+192.168.250.10 for Admin and 192.0.2.20 for visitors. Forwarded headers from
+the browser cannot choose either IP. Test the real authorization engine via
+`POST /api/v1/knock` and `GET /verify/<slug>` on the local visitor hostname.
+This does not exercise Traefik or start scheduled DNS and GeoIP refreshes.
+Explicit external lookups and USB writes can still affect real services or
+hardware. Local development scripts are excluded from the production image.
+
+### VS Code
+
+Open the repository root. In **Run and Debug**, select **Knocknock: Local
+portals** or **Knocknock: Demo portals** and press F5. The debugger opens Admin
+and prints the setup key in the Debug Console. Stop debugging before running
+the equivalent watch task. **Terminal → Run Task** includes dependency setup,
+both servers, tests, import, reset, firmware packaging and the USB installer.
+The USB task uses the packaged firmware in this project’s firmware/dist/ folder. No credentials belong in VS Code settings.
+
 ## Build the companion package
 
 Use the pinned pioarduino project and Python 3.12 in a virtual environment.

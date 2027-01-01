@@ -358,6 +358,23 @@ function client(peer,allowed,xff) {
   const ip=xff.split(',').at(-1).trim();
   return isIP(ip)?ip:'';
 }
+/** Send an authorization decision and keep device commands out of JSON. */
+function sendDecision(res,[code,body]) {
+  if (body?.verified || body?.settingsPayload) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Knock-Settings', body.verified ? 'verified' : body.settingsPayload);
+    delete body.settingsPayload;
+  }
+  if (body?.wifiPayload) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Knock-Wifi', body.wifiPayload);
+    delete body.wifiPayload;
+  }
+  if (body?.wakeSeconds) res.setHeader('X-Knock-Wake-Seconds', body.wakeSeconds);
+  if (body?.command) res.setHeader('X-Knock-Command', body.command);
+  res.writeHead(code); res.end(body?JSON.stringify(body):'');
+}
+
 /** Start all three listeners and the optional GeoIP refresh schedule. */
 function serve() {
   const portal=require('./portal');
@@ -381,20 +398,7 @@ function serve() {
         }
         const ip=client(req.socket.remoteAddress,await dns.resolve4(proxy),req.headers['x-forwarded-for']);
         if(admin||(!verify&&req.url!=='/api/v1/knock'))return await portal.handle(req,res,admin,ip,proxy);
-        const [code,body]=route(verify,req.method,req.url,req.headers,ip);
-        if (body?.verified || body?.settingsPayload) {
-          res.setHeader('Cache-Control', 'no-store');
-          res.setHeader('X-Knock-Settings', body.verified ? 'verified' : body.settingsPayload);
-          delete body.settingsPayload;
-        }
-        if (body?.wifiPayload) {
-          res.setHeader('Cache-Control', 'no-store');
-          res.setHeader('X-Knock-Wifi', body.wifiPayload);
-          delete body.wifiPayload;
-        }
-        if (body?.wakeSeconds) res.setHeader('X-Knock-Wake-Seconds', body.wakeSeconds);
-        if (body?.command) res.setHeader('X-Knock-Command', body.command);
-        res.writeHead(code); res.end(body?JSON.stringify(body):'');
+        sendDecision(res,route(verify,req.method,req.url,req.headers,ip));
       } catch(e) {
         console.error('Request failed',e.code||'configuration or storage error');
         res.writeHead(503); res.end();
@@ -406,7 +410,7 @@ function serve() {
 // #endregion
 
 // #region Exports and CLI dispatch
-module.exports={settingsEnvelope,wifiEnvelope,engine,hash,write,client,read,initialize,effective,manage,dir,valid,permanentRules,validate};
+module.exports={sendDecision,settingsEnvelope,wifiEnvelope,engine,hash,write,client,read,initialize,effective,manage,dir,valid,permanentRules,validate};
 if(require.main===module) {
   const [op,name,...apps]=process.argv.slice(2);
   if(!op) serve();
