@@ -167,12 +167,13 @@ The bundled Fluent icons use the [Microsoft Fluent UI license](licenses/FLUENT-L
 
 Keep a household connected even when its public IP changes. The
 [ESP32-C3 SuperMini companion](firmware/esp32/README.md) renews access every five
-minutes by default with a dedicated API key. Open **Devices → Install firmware**
+minutes by default with a dedicated API key. Open **Devices → Install or Update Firmware via USB**
 in desktop Edge or Chrome over HTTPS to flash a blank 4 MB SuperMini via USB.
 Choose **Configure device** to send up to four Wi-Fi profiles. An encrypted QR
 transfer is also available for phone setup after flashing.
 
-For a configured companion, choose **Devices → Update via USB**. Published
+For a configured companion, the same manager offers an in-place update when
+it recognizes the installed application and partition layout. Published
 Knocknock images bring their own firmware package. Updating the container
 makes the new package available. You decide when to connect and update each
 board. See [USB installation and updates](firmware/esp32/README.md#browser-installation-and-updates).

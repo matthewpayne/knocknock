@@ -900,93 +900,28 @@ function resolverValues(fd) {
 
 // USB flashing runs entirely in the browser. Serial permission and final write
 // approval are separate so the operator can inspect the detected chip first.
-function firmwareDialog(mode, item) {
-  const update = mode === 'update', version = current.data.firmware;
-  const supported = navigator.serial && globalThis.crypto?.subtle && version;
-  modal(update ? 'Update firmware over USB' : 'Install firmware on a blank board',
-    row('ESP32-C3 SuperMini · 4 MB', version ? 'Bundled firmware ' + version : 'No firmware package installed') +
-    (item ? blank((item.deviceName || item.name) + ' last reported ' + item.companion.firmware +
-      '. Verify the physical USB board before writing. The portal cannot match a USB port to a device name.') : '') +
-    blank(update ? 'Writes the inactive application slot and keeps saved settings. Check the bundled version before replacing newer firmware.' :
-      'First installation uses the built-in bootloader and requires completely blank flash. Configure Wi-Fi and access after installation. Hardware key programming is separate.') +
-    (supported ? blank('Use a USB data cable and close Serial Monitor. Connecting restarts the board. Keep it plugged in until verification finishes.') +
-      '<div id="flashStatus" role="status">Ready to check hardware</div>' +
-      '<progress id="flashProgress" aria-label="Firmware installation" max="100" value="0" hidden></progress>' +
-      '<div class="actions">' + btn('Choose USB board','startFlash',mode,'primary') + '</div>' +
-      '<details id="manualBoot"><summary>Manual BOOT mode · USB keeps reconnecting?</summary>' +
-      blank('Hold BOOT, tap RESET and release BOOT. Then choose the Espressif USB port below to connect without another reset. Tap RESET after flashing if needed.') +
-      btn('Connect without reset','manualFlash',mode) + '</details>' :
-      blank(version ? 'Use desktop Edge or Chrome over HTTPS with Web Serial enabled.' :
-        'Deploy an image containing the firmware package or build it locally.')));
-}
-
-async function flashBoard(mode,manual=false) {
-  const status = dialog.querySelector('#flashStatus'), bar = dialog.querySelector('#flashProgress');
-  const close = dialog.querySelector('[data-op=close]');
-  const prevent = e => e.preventDefault();
-  const unload = e => { e.preventDefault(); e.returnValue = ''; };
-  const controls = dialog.querySelectorAll('[data-op=startFlash], [data-op=manualFlash]');
-  controls.forEach(button => button.disabled = true);
-  let approved = false, stage = 'Opening USB port';
-  close.disabled = true;
-  dialog.addEventListener('cancel',prevent);
-  window.addEventListener('beforeunload',unload);
-  try {
-    const port = await navigator.serial.requestPort({filters:[c3Filter]});
-    const {install,checkBoot} = await import('/firmware/installer.mjs');
-    const progress = (label,percent) => {
-      stage = label;
-      status.textContent = label + (percent ? ' · ' + Math.floor(percent) + '%' : '…');
-      bar.hidden = false;
-      if (percent) bar.value = percent;
-      else bar.removeAttribute('value');
-    };
-    const result = await install(port,mode,progress,({mac,version})=>{
-      const target = 'ESP32-C3 · 4 MB · ' + mac;
-      status.textContent = target;
-      approved = confirm(target + '\n\n' + (mode === 'factory' ?
-        'Install Knocknock ' + version + ' on this blank SuperMini?' :
-        'Write Knocknock ' + version + ' to the inactive slot and restart this board? Saved settings will be kept.'));
-      return approved;
-    },manual);
-    if (!result) {
-      bar.hidden = true;
-      status.textContent = 'Cancelled before writing.';
-      return;
-    }
-    progress('Flash verified · checking restart',100);
-    const boot = result.reset && await checkBoot(port,result.version);
-    const message = boot === 'locked' ? 'Firmware started but saved settings are locked. Check the hardware key configuration before continuing.' :
-      boot ? 'Firmware ' + result.version + ' started on the board.' :
-      'Flash verified. Startup was not confirmed over USB. Tap RESET if needed.';
-    modal('Firmware written',blank(message) +
-      (mode === 'factory' ? blank('Wait for the board to restart, then connect it again to send settings.') +
-        btn('Configure device','newDevice','','primary') :
-        blank('Refresh Devices after the next successful check-in to verify the running version and Wi-Fi profile.') +
-        btn('Refresh devices','finishFlash','','primary')));
-  } catch (error) {
-    bar.hidden = true;
-    const panic = /Guru Meditation|illegal instruction/i.test(error.message);
-    const recovery = dialog.querySelector('#manualBoot');
-    if (panic && !approved && recovery) recovery.open = true;
-    status.textContent = error.name === 'NotFoundError' && !approved ? 'No USB board selected.' :
-      (approved ? 'Write interrupted. Check the board before retrying. ' : 'No firmware written. ') +
-      stage + ' failed. ' + error.message +
-      (panic && !approved ? (manual ? ' Report this step and the board model before retrying.' :
-        ' Try manual BOOT mode below.') : '');
-  } finally {
-    controls.forEach(button => button.disabled = false);
-    close.disabled = false;
-    dialog.removeEventListener('cancel',prevent);
-    window.removeEventListener('beforeunload',unload);
-  }
+async function firmwareDialog(item) {
+  const version = current.data.firmware;
+  const {mountInstaller} = await import('/firmware/installer.mjs');
+  modal('Install or Update Firmware via USB',
+    row('ESP32-C3 SuperMini · 4 MB',version?'Bundled firmware '+version:'No firmware package installed')+
+    (item ? blank((item.deviceName || item.name)+' last reported '+item.companion.firmware+
+      '. Verify the physical USB board. The device card does not select the port.') : '')+
+    '<div id="usbManager"></div><div id="usbNext"></div>');
+  if (!version) return;
+  mountInstaller(dialog.querySelector('#usbManager'),{
+    close:dialog.querySelector('[data-op=close]'),
+    finished:action=>{
+      dialog.querySelector('#usbNext').innerHTML=action==='update'?
+        btn('Refresh devices','finishFlash'):btn('Configure device','newDevice','','primary');
+    },
+  });
 }
 
 function deviceEditor() {
   if (!current.data.apps.length) return modal('Create an application first', btn('Add application','editApp'));
   modal('Add IoT device', form('provision',
-    '<div class="actions">' + btn('Install on blank board','firmware','factory') +
-    btn('Update firmware','firmware','update') + '</div>' +
+    '<div class="actions">' + btn('Install or Update Firmware via USB','firmware') + '</div>' +
     blank('Use a USB data cable and close Serial Monitor. For an existing device, hold BOOT for three seconds first.') +
     (navigator.serial ? btn('Connect device', 'connectBoard') + toggle('Show all ports', 'allPorts', false)
       : blank('For USB, use desktop Chrome or Edge over HTTPS. For QR, enter the pairing code from Serial Monitor.')) +
@@ -1333,7 +1268,7 @@ function companionCard(key) {
       (pending ? 'Queued until ' : 'Expired ') + when(command.until)) : '') +
     '<div class="actions">' + (pending ? btn('Cancel command','cancelDevice',key.name) :
       key.effective.length ? (!c.preview && c.dnsResult ? btn('Change DNS','deviceDns',key.name) : '') + btn('Identify','identifyDevice',key.name) + btn('Restart','restartDevice',key.name) : '') +
-      btn('Edit device','editDevice',key.name) + btn('Update via USB','updateBoard',key.name) + '</div></details>';
+      btn('Edit device','editDevice',key.name) + btn('Install or Update Firmware via USB','updateBoard',key.name) + '</div></details>';
 }
 
 function keyRow(x) {
@@ -2183,7 +2118,7 @@ function panel(d) {
       );
     case 'Devices':
       return section('IoT devices', '<div class="actions">' + btn('Add IoT device', 'newDevice') +
-        btn('Install firmware','firmware','factory') + btn('Update via USB','firmware','update') + '</div>' +
+        btn('Install or Update Firmware via USB','firmware') + '</div>' +
         blank('Changes arrive at the next successful check-in. Sleeping devices wake at least 20 minutes before access expires. Overdue means 10 minutes late. Commands expire one hour after the expected check-in or one hour after queuing, whichever is later. Sent means issued at check-in, without confirmation from the board.') +
         (d.keys.filter(k => k.companion).map(companionCard).join('') ||
           blank('Devices appear after their first successful check-in with firmware 0.3.1 or later.'))) +
@@ -2844,9 +2779,8 @@ document.addEventListener('click', async (e) => {
     if (op === 'firmware' || op === 'updateBoard') {
       if (button.form && !confirm('Leave setup and discard any unsent settings?')) return;
       await releaseBoard();
-      return firmwareDialog(op === 'updateBoard' ? 'update' : id,op === 'updateBoard' ? d.keys.find(k=>k.name===id) : null);
+      return await firmwareDialog(op === 'updateBoard' ? d.keys.find(k=>k.name===id) : null);
     }
-    if (op === 'startFlash' || op === 'manualFlash') return await flashBoard(id,op === 'manualFlash');
     if (op === 'finishFlash') { dialog.close(); tab = 'Devices'; return await refresh(); }
     if (op === 'newDevice') return deviceEditor();
     if (op === 'connectBoard') return await connectBoard(button.form);

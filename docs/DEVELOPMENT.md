@@ -4,7 +4,7 @@ Use a current Node.js 22 patch release with built-in `node:sqlite`, npm and Git 
 
 ## Run the tests
 
-From the repository root, install the locked dependencies and run all three suites.
+From the repository root, install the locked dependencies and run all four suites.
 
 ```sh
 npm ci --ignore-scripts
@@ -18,6 +18,7 @@ The suites run in separate Node processes. Test data directories are created rel
 | `node tests/app.test.js` | Configuration migration, forwarded addresses, subnet boundaries, key grants and lockout |
 | `node tests/portal.test.js` | Portal actions, assets, invitations, network policies, GeoIP fixtures, passkeys, MFA, recovery, denial responses and audit retention |
 | `node tests/updates.test.js` | Release arithmetic, simulated registry responses, concurrent lookups and caching |
+| `node tests/firmware.test.mjs` | USB inspection, erase verification, image validation and settings-preserving updates |
 
 For a UI change, also run `node --check public/js/ui.js` and `node --check public/js/icons.js`. Syntax checks do not exercise browser interactions.
 
@@ -46,6 +47,15 @@ to main, version tags and manual runs. Download the
 job downloads this exact artifact before building both Docker architectures.
 The firmware version comes from `VERSION` in the C++ source and is independent
 of the server version. Bump it when releasing firmware changes.
+
+## Test USB installation locally
+
+After packaging the firmware, run `npm run usb:local` and open
+[the USB installer](http://127.0.0.1:8787) in desktop Edge or Chrome.
+Set `KNOCK_USB_PORT` to choose another loopback port. This standalone
+page uses the Admin installer without starting the portals or loading a
+data volume. Use **Advanced → Inspect chip via USB** for a read-only
+check. Confirmed writes affect the physical board. Stop with Ctrl+C.
 
 ## Build and test the image
 

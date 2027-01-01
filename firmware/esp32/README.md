@@ -14,33 +14,45 @@ Monitor and any other app using that port. The browser loads
 [Espressif's esptool-js](https://github.com/espressif/esptool-js) and the two
 firmware images from the management site. No browser extension is needed.
 
-1. Open **Devices**. Choose **Install firmware** for a fully erased board or
-   **Update via USB** for an existing Knocknock installation. Both actions
-   are also available in **Add IoT device**.
-2. Click **Choose USB board**. Select the Espressif port. Connection resets
-   the board. For sleeping devices or missing ports, hold **BOOT**, tap
-   **RESET**, then release **BOOT** and retry.
-3. Check the physical board, displayed MAC and firmware version. The USB
-   selection determines the target even when starting from a device card.
-   Chip detection alone cannot identify the carrier board. Confirm only for
-   a compatible SuperMini. The bundled version can be older than the running
-   version if you rolled the server back.
-4. Keep power connected and the tab open through verification. The installer
-   attempts a reset and reads the startup report. If the USB port changes
-   or startup cannot be confirmed, tap **RESET** and check the serial monitor.
-5. For a new installation select **Configure device**, then **Connect device**.
-   A new key setup watches for the first successful check-in for one minute.
-   For an update, refresh **Devices** after the board reconnects and compare
-   the running and bundled versions.
+1. Choose **Devices → Install or Update Firmware via USB**. The same manager opens
+   from a device card or **Add IoT device**. Selecting a device card does
+   not select a physical board. Verify the MAC and the SuperMini model.
+2. Click **Choose USB board**. If USB keeps reconnecting, hold **BOOT**,
+   tap **RESET**, release **BOOT** and select **Advanced → Connect without reset** first.
+   **Advanced → Inspect chip via USB** runs read-only diagnostics. Tap RESET
+   when finished to return a configured board to normal operation.
+3. Review the installed version, when identifiable, and the proposed action.
+   A blank board can be installed directly. A single residual sector away
+   from known boot and application headers may indicate an unused board.
+   Its contents are unknown. No erase starts automatically.
+4. For a recognized Knocknock image, update or reinstall to the inactive slot
+   while preserving NVS. Check the downgrade warning before using an older
+   package. If the layout, boot records or application markers are unfamiliar,
+   the manager does not offer an in-place update.
+5. For unrecognized or residual data, choose **Cancel**, **Erase** or
+   **Erase and install**. Recognized installations keep destructive actions
+   under **Erase options**. Both erase actions require acknowledgement and
+   confirmation. Both remove firmware, settings, API
+   credentials and Wi-Fi profiles from the board. Neither revokes server-side
+   API keys nor clears eFuses. Revoke unused keys in Admin. Erase only leaves
+   the board in download mode.
+6. Keep the board powered during verification. After installation, tap RESET
+   if necessary. Check credential protection before configuring a new board.
+   After updating, refresh Devices to verify the next check-in.
 
-Factory installation requires completely erased flash. A retail board with
-a vendor demo or a partial factory write may require the IDE procedure below.
-The updater checks the partition table and active application markers, verifies
-the inactive slot before switching boot records and leaves NVS, the bootloader
-and eFuses alone. If the layout is unfamiliar, use local maintenance. Keep
-recovery access to credentials. Do not use the generic package for a build
-that requires a custom HMAC slot. Secure Boot, encrypted flash and restricted
-download modes are unsupported. A protected credential key in KEY4 is supported.
+The manager uses ESP32-C3 ROM commands for inspection, writes and verification.
+It checks the full flash checksum after erasure and verifies an updated image
+before switching boot records. Secure Boot, flash encryption and restricted
+download modes are unsupported. Do not replace a custom HMAC-slot build with
+the generic package.
+
+### Local browser test
+
+After packaging the build with `npm run firmware:package`, run
+`npm run usb:local` from the repository root. Open
+[the local USB manager](http://127.0.0.1:8787) in Edge or Chrome. The
+loopback server serves only the manager and local firmware assets. Manual BOOT is selected by default. Use **Advanced → Inspect chip via USB**
+to check the board without writing. Use the main button to start the guided installer. Stop the server with Ctrl+C.
 
 The firmware is bundled with each published container. Replacing a container
 does not flash connected boards. Check the package version before updating.
@@ -200,13 +212,20 @@ An unprovisioned board reports **storage=plaintext** on serial. The setup transf
 is encrypted, but someone able to read flash could recover the saved credentials.
 
 Hardware-backed protection requires a dedicated, read- and write-protected
-HMAC_UP key already provisioned on the ESP32-C3. With a dedicated key in KEY4,
-send `KNOCK/1 ENABLE-KEY4` followed by a newline over USB at 115200 baud
-during normal operation with saved settings. Check for `Migration verified`
-and then `storage=hardware-key` after reboot. Default builds recognize sealed
-KEY4 records automatically. After a full erase, enable protection again.
-For encryption from the first save or another slot, build with
-`KNOCK_HMAC_SLOT` set to the dedicated slot number.
+HMAC_UP key already provisioned on the ESP32-C3. Firmware 0.8.0 recognizes
+existing sealed KEY4 records. After a full erase, the hardware key survives
+but its ownership information is lost. An occupied KEY4 blocks plaintext
+setup. An incompatible key leaves storage locked.
+
+With a dedicated protected KEY4, open the USB manager after normal startup and select **Advanced → Check credential protection**.
+If prompted, select **Confirm dedicated KEY4**. Confirm ownership only if this board's KEY4 was
+dedicated to Knocknock. The browser remembers the confirmed board MAC for
+future reinstalls on the same origin and browser profile. A different origin,
+cleared site data or a new browser may require confirmation again.
+After restart, verify hardware protection before entering credentials. For
+serial-only recovery, send `KNOCK/1 ENABLE-KEY4 <id>` at 115200 baud using
+the 12-digit board ID from the pending status line. For an explicitly
+dedicated slot, build with `KNOCK_HMAC_SLOT` set to its number.
 No setup page, remote command or firmware in this repository programs eFuses.
 Provisioning is irreversible and must be handled separately.
 

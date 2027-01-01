@@ -119,8 +119,10 @@ Use **Devices → Add IoT device** or **API keys → Add IoT device** to
 [configure the ESP32 companion](../firmware/esp32/README.md). Use a separate key
 for each board. A linked key follows the associated user’s permissions.
 
-Use **Install firmware** for blank boards or **Update via USB** for configured
-ones. Both require desktop Web Serial, a data cable and a compatible 4 MB
+Choose **Install or Update Firmware via USB**. Use **Advanced → Inspect chip via USB**
+for read-only diagnostics. The manager recommends an install or a settings-preserving
+update where supported. Erasing requires a separate acknowledgement and
+confirmation. Use desktop Web Serial, a data cable and a compatible 4 MB
 ESP32-C3 SuperMini. Confirm the USB hardware before writing. The device name
 on the card does not select a physical port. See the [browser guide](../firmware/esp32/README.md#browser-installation-and-updates).
 

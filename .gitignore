@@ -25,6 +25,7 @@
 !/scripts/
 !/scripts/release.js
 !/scripts/package-firmware.js
+!/scripts/usb-local.js
 !/public/js/firmware.mjs
 !/tests/firmware.test.mjs
 !/firmware/dist/
