@@ -908,12 +908,12 @@ function firmwareDialog(mode, item) {
     (item ? blank((item.deviceName || item.name) + ' last reported ' + item.companion.firmware +
       '. Verify the physical USB board before writing. The portal cannot match a USB port to a device name.') : '') +
     blank(update ? 'Writes the inactive application slot and keeps saved settings. Check the bundled version before replacing newer firmware.' :
-      'First installation requires completely blank flash. Configure Wi-Fi and access after installation. Hardware key programming is separate.') +
+      'First installation uses the built-in bootloader and requires completely blank flash. Configure Wi-Fi and access after installation. Hardware key programming is separate.') +
     (supported ? blank('Use a USB data cable and close Serial Monitor. Connecting restarts the board. Keep it plugged in until verification finishes.') +
       '<div id="flashStatus" role="status">Ready to check hardware</div>' +
       '<progress id="flashProgress" aria-label="Firmware installation" max="100" value="0" hidden></progress>' +
       '<div class="actions">' + btn('Choose USB board','startFlash',mode,'primary') + '</div>' +
-      '<details id="manualBoot"><summary>Manual BOOT mode</summary>' +
+      '<details id="manualBoot"><summary>Manual BOOT mode · USB keeps reconnecting?</summary>' +
       blank('Hold BOOT, tap RESET and release BOOT. Then choose the Espressif USB port below to connect without another reset. Tap RESET after flashing if needed.') +
       btn('Connect without reset','manualFlash',mode) + '</details>' :
       blank(version ? 'Use desktop Edge or Chrome over HTTPS with Web Serial enabled.' :

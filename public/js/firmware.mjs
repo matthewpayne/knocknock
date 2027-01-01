@@ -60,15 +60,25 @@ export async function verifyImage(manifest,mode,bytes) {
 }
 
 export async function inspect(loader,manifest,mode) {
-  requireThat(loader.chip?.CHIP_NAME === 'ESP32-C3' && loader.IS_STUB && !loader.secureDownloadMode,
+  requireThat(loader.chip?.CHIP_NAME === 'ESP32-C3' && !loader.secureDownloadMode &&
+    (mode === 'factory' ? !loader.IS_STUB && !loader.syncStubDetected : loader.IS_STUB),
     'This installer requires an ESP32-C3 in normal download mode.');
   const security = await loader.getSecurityInfo();
   requireThat(security.chipId === 5 && security.flashCryptCnt === 0 &&
     !security.parsedFlags.SECURE_BOOT_EN && !security.parsedFlags.SECURE_DOWNLOAD_ENABLE,
     'Protected boot or flash configuration detected. Use the original provisioning tools.');
+  if (mode === 'factory') {
+    // C3 ROM SPI_ATTACH includes a second, reserved word that the stub omits.
+    await loader.checkCommand('attach embedded flash', loader.ESP_SPI_ATTACH, new Uint8Array(8));
+  }
   requireThat(await loader.detectFlashSize() === '4MB','Only the 4 MB SuperMini build is supported.');
   const mac = await loader.chip.readMac(loader);
   if (mode === 'factory') {
+    // SPI_SET_PARAMS configures volatile ROM flash geometry, before checking all 4 MB.
+    const params = new Uint8Array(24);
+    [0, 0x400000, 0x10000, sector, 256, 0xffff].forEach((n,i)=>view(params).setUint32(i*4,n,true));
+    await loader.checkCommand('set ROM flash geometry', 0x0b, params);
+    loader.FLASH_WRITE_SIZE = 0x400;
     requireThat((await loader.flashMd5sum(0,0x400000)).toLowerCase() === blank4MB,
       'Flash is not blank. Use Update for a Knocknock board. Other firmware requires manual setup.');
     return {mac};
@@ -109,9 +119,12 @@ async function asset(name) {
 }
 
 // A board placed in download mode with BOOT must stay there during sync.
-export async function connectBoard(loader,manual,progress) {
+export async function connectBoard(loader,manual,progress,mode) {
   progress('Connecting to the ESP32 bootloader',0);
-  await loader.main(manual ? 'no_reset' : 'default_reset');
+  const reset = manual ? 'no_reset' : 'default_reset';
+  // Factory images need only ROM commands. Updates need the stub for readFlash.
+  if (mode === 'factory') await loader.detectChip(reset);
+  else await loader.main(reset);
 }
 
 /** Keep the same serial handle from detection through explicit confirmation. */
@@ -130,7 +143,7 @@ export async function install(port,mode,progress,approve,manual=false) {
     }}});
   let connected = false, written = false, reset = false;
   try {
-    await connectBoard(loader,manual,progress);
+    await connectBoard(loader,manual,progress,mode);
     connected = true;
     progress('Checking hardware and flash layout',0);
     const {mac,plan} = await inspect(loader,manifest,mode);
@@ -138,7 +151,7 @@ export async function install(port,mode,progress,approve,manual=false) {
     await program(loader,bytes,plan,progress);
     written = true;
   } finally {
-    if (connected) {
+    if (connected && (written || mode !== 'factory')) {
       try { await loader.after('hard_reset'); reset = true; } catch { /* USB may re-enumerate. */ }
     }
     await transport.disconnect().catch(()=>{});
